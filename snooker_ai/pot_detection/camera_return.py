@@ -61,7 +61,7 @@ def _layout_matches(before, after):
 
 
 def recover_cut_contacts(features, shots, source=None):
-    """Join a measured rest to a measured roll across a short live close-up."""
+    """Recover a measured launch at either edge of a live camera change."""
     with ExitStack() as stack:
         capture = None
 
@@ -75,7 +75,167 @@ def recover_cut_contacts(features, shots, source=None):
             fps = capture.get(cv2.CAP_PROP_FPS)
             return _departure(capture, lo, hi, fps) if capture.isOpened() and fps >= 20 else None
 
-        return _recover(features, shots, check_departure)
+        recovered = _recover(features, shots, check_departure)
+    seen = [shot.cue_strike for shot in shots if not shot.possible_replay]
+    seen.extend(contact.timestamp for contact in recovered)
+    return recovered + recover_near_cut_launches(features, seen)
+
+
+def _white_position(frame, confidence=.74):
+    if (
+        frame.view_type in {_MAIN, CameraViewType.BALL_CLOSEUP, CameraViewType.OTHER}
+        and frame.cue_ball_quality
+        and frame.cue_ball_track_confidence >= confidence
+        and frame.cue_ball_x is not None
+        and frame.cue_ball_y is not None
+        and np.isfinite([frame.cue_ball_x, frame.cue_ball_y]).all()
+    ):
+        return np.array([frame.cue_ball_x, frame.cue_ball_y])
+    return None
+
+
+def _near_tip(frame):
+    return (
+        frame.cue_tip_visible
+        and frame.cue_contact_score >= .45
+        and 0 < frame.cue_tip_distance_to_ball <= 1.35 * frame.ball_diameter_px
+    )
+
+
+def _same_view(first, second):
+    return (first.camera_scene_id == second.camera_scene_id
+            and first.view_type == second.view_type)
+
+
+def recover_near_cut_launches(features, seen=()):
+    """Measure a short white-ball launch in one camera near a tracker reset.
+
+    A dissolve can leave only one or two quiet images in the new view. A
+    single quiet image needs independent rest in the outgoing view. All
+    displacement is measured within the new view, including reacquisition
+    after a few motion-blurred images. A cut or cue movement alone is not proof.
+    """
+    rows = [frame for frame in features if frame.observation_fps >= 20]
+    cuts = [frame.t for frame in rows if frame.scene_cut_score >= .38]
+    if not cuts:
+        return []
+    seen = sorted(seen)
+    times = [frame.t for frame in rows]
+    recovered = []
+    for i, anchor in enumerate(rows):
+        edge = bisect_left(cuts, anchor.t - .65)
+        if edge == len(cuts) or cuts[edge] > anchor.t + .22:
+            continue
+        near = bisect_left(seen, anchor.t - 1.0)
+        if near < len(seen) and seen[near] <= anchor.t + 1.0:
+            continue
+        if not (_live(anchor) and anchor.camera_motion_magnitude <= 1.0
+                and anchor.view_type in {_MAIN, CameraViewType.BALL_CLOSEUP}
+                and (anchor.cue_ball_stable_normalized_speed or 0) <= 2.0):
+            continue
+        origin = _white_position(anchor)
+        diameter = anchor.ball_diameter_px
+        if origin is None or not 6 <= diameter <= 80:
+            continue
+        reset = not anchor.observation_valid
+        if reset and anchor.scene_cut_score < .38:
+            continue
+
+        pre = rows[bisect_left(times, anchor.t - .34):i]
+        rest = _quiet_cut_history(pre, anchor, origin, diameter)
+        outgoing = []
+        if reset or not rest:
+            outgoing = _outgoing_cut_rest(pre, anchor)
+            if not outgoing:
+                continue
+
+        roll = []
+        for frame in rows[i + 1:bisect_right(times, anchor.t + .38)]:
+            previous = roll[-1][0] if roll else anchor
+            if (frame.camera_scene_id != anchor.camera_scene_id or not _live(frame)
+                    or frame.view_type not in {_MAIN, CameraViewType.BALL_CLOSEUP}
+                    or not frame.observation_valid or frame.scene_cut_score >= .38
+                    or frame.camera_motion_magnitude > 1.0):
+                break
+            if not 0 < frame.t - previous.t <= (.20 + 1e-6 if not roll else .125):
+                break
+            # A view label can settle a few frames after the scene has already
+            # changed. The scene ID and measured trajectory still have to agree.
+            xy = _white_position(frame, .68 if frame.view_type != anchor.view_type else .74)
+            if xy is None:
+                continue
+            roll.append((frame, xy))
+            if len(roll) == 3:
+                break
+        if len(roll) != 3 or sum(frame.cue_ball_track_confidence >= .74 for frame, _ in roll) < 2:
+            continue
+        first, last = roll[0][0], roll[-1][0]
+        if not any(_near_tip(frame) for frame in outgoing + rest[-4:] + [anchor, first]):
+            continue
+        points = np.asarray([origin, *(xy for _, xy in roll)])
+        steps = np.linalg.norm(np.diff(points, axis=0), axis=1)
+        cadence = np.diff([anchor.t, *(frame.t for frame, _ in roll)]) * anchor.observation_fps
+        speeds = steps / (cadence * diameter)
+        travel = float(np.linalg.norm(points[-1] - points[0]))
+        direction = travel / max(float(sum(steps)), 1e-6)
+        if (steps[0] < .28 * diameter or min(speeds) < .12 or max(speeds) > 3.4
+                or travel < 1.2 * diameter or direction < .96
+                or not .055 <= last.t - first.t <= .20 + 1e-6):
+            continue
+        lower = anchor.t
+        if reset:
+            lower = max(outgoing[-1].t, anchor.t - .12)
+        timestamp = (lower + first.t) / 2
+        recovered.append(StrikeCandidate(
+            timestamp=timestamp, confidence=.79, camera_view=anchor.view_type,
+            uncertainty_start=lower, uncertainty_end=first.t,
+            evidence={
+                'native_cut_launch': 1.,
+                'cue_ball_motion_confirmed': 1.,
+                'contact_time_upper_bound': 1.,
+                'refined_ball_motion_start': first.t,
+                'cut_launch_samples': float(len(roll)),
+                'cut_launch_travel_diameters': travel / diameter,
+                'cut_launch_direction_consistency': direction,
+            },
+        ))
+        seen.insert(bisect_right(seen, timestamp), timestamp)
+    return recovered
+
+
+def _quiet_cut_history(pre, anchor, origin, diameter):
+    rest = []
+    next_t = anchor.t
+    for frame in reversed(pre):
+        if (not _same_view(anchor, frame) or not _live(frame)
+                or not frame.observation_valid or frame.scene_cut_score >= .38
+                or frame.camera_motion_magnitude > 1.0 or not 0 < next_t - frame.t <= .065):
+            break
+        xy = _white_position(frame)
+        if xy is None or np.linalg.norm(xy - origin) > .22 * diameter:
+            break
+        rest.append(frame)
+        next_t = frame.t
+    return rest[::-1]
+
+
+def _outgoing_cut_rest(pre, anchor):
+    # The two views may have different ball sizes and pixel positions. Check
+    # only for rest within the outgoing view, never across the boundary.
+    if not pre or not any(f.scene_cut_score >= .38 for f in [*pre, anchor][-5:]):
+        return []
+    end = next((i for i in range(len(pre) - 1, -1, -1)
+                if not _same_view(anchor, pre[i]) and _live(pre[i]) and pre[i].observation_valid
+                and pre[i].scene_cut_score < .38 and pre[i].camera_motion_magnitude <= 1.0
+                and _white_position(pre[i]) is not None), None)
+    if (end is None or end < 3 or anchor.t - pre[end].t > .24
+            or not all(_live(frame) for frame in pre[end:])):
+        return []
+    old = pre[end]
+    if not 6 <= old.ball_diameter_px <= 80:
+        return []
+    rest = _quiet_cut_history(pre[:end], old, _white_position(old), old.ball_diameter_px)
+    return [*rest, old] if len(rest) >= 3 else []
 
 
 def _recover(features, shots, check_departure):
