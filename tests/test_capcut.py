@@ -103,14 +103,17 @@ def test_capcut_preserves_existing_index_and_edits_on_repeated_handoffs(config, 
     assert Path(index["all_draft_store"][0]["draft_json_file"]).is_file()
 
 
-def test_corrupt_capcut_index_is_untouched_and_new_folder_is_rolled_back(config, capcut_case):
+@pytest.mark.parametrize("index_bytes", [b"unreadable index", b'{"projects": []}'])
+def test_incompatible_capcut_index_is_untouched_and_new_folder_is_rolled_back(
+    config, capcut_case, index_bytes,
+):
     result, installation = capcut_case
     installation.projects_dir.mkdir()
     index = installation.projects_dir / "root_meta_info.json"
-    index.write_bytes(b"unreadable index")
+    index.write_bytes(index_bytes)
     with pytest.raises(CapCutUnavailable, match="left untouched"):
         create_capcut_project(result, config, installation)
-    assert index.read_bytes() == b"unreadable index"
+    assert index.read_bytes() == index_bytes
     assert list(installation.projects_dir.iterdir()) == [index]
 
 
@@ -134,14 +137,14 @@ def test_empty_selection_and_missing_source_fail_without_writing(config, capcut_
     assert not installation.projects_dir.exists()
 
 
-@pytest.mark.parametrize("version", ["9.9.0.1000", "9.80.0.1000", "10.0.0.1000"])
-def test_unsupported_capcut_version_reports_reason(config, tmp_path, monkeypatch, version):
+@pytest.mark.parametrize("version", ["8.9.0.1000", "9.4.0.1000"])
+def test_capcut_older_than_the_draft_format_reports_reason(config, tmp_path, monkeypatch, version):
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     apps = tmp_path / "CapCut" / "Apps"
     (apps / version).mkdir(parents=True)
     (apps / "CapCut.exe").touch()
     monkeypatch.setattr("snooker_ai.rendering.capcut.os", SimpleNamespace(name="nt", environ=os.environ))
-    with pytest.raises(CapCutUnavailable, match="unverified project format"):
+    with pytest.raises(CapCutUnavailable, match="older than the Windows 9.5 draft format"):
         find_capcut(config)
 
 
@@ -156,7 +159,9 @@ def test_capcut_96_uses_native_launcher(config, tmp_path, monkeypatch):
     assert installation.executable == (apps / "CapCut.exe").resolve()
 
 
-@pytest.mark.parametrize("version", ["9.7.0.1000", "9.7.5.4135", "9.8.0.4213"])
+@pytest.mark.parametrize("version", [
+    "9.7.0.1000", "9.7.5.4135", "9.8.0.4213", "9.9.0.4252", "9.10.0.1000", "10.0.0.1000",
+])
 def test_capcut_creates_editable_draft_with_installed_version(
     config, capcut_case, tmp_path, monkeypatch, version,
 ):

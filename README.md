@@ -23,7 +23,7 @@ The web timeline remains available for optional inspection.
 - **Review UI** — move boundaries, add/delete shots, mark replays, export labels
 - **Selected-shots preview** — immediately play included shots as one continuous virtual timeline
 - **Export** — individual clips, one combined MP4, CSV, EDL, training labels
-- **Open in CapCut** — create a project with separate editable shots in Windows CapCut 9.5 through 9.8
+- **Open in CapCut** — create a project with separate editable shots in Windows CapCut 9.5 or later
 - **Library projects** — name a match across saved versions and delete selected projects with their resources and linked CapCut drafts
 - **Make Shorts** — turn included shots into separate vertical videos with player names, layout preview, and a ZIP download
 - **Current work / Pause / Resume** — see active and waiting matches, exports, and Shorts, and pause without losing saved progress
@@ -209,12 +209,13 @@ or music. This handoff uses straight cuts; the combined MP4's rendered mix
 transitions are not included. Keep the source video in its current location.
 
 The integration creates a fresh project on every click, preserves existing
-CapCut edits, and backs up CapCut's project index. It supports **Windows CapCut
-9.5 through 9.8**. Other versions return a format compatibility error.
-Native opening has been checked in 9.5, 9.6 and 9.8.0.4213. Automated tests
-cover discovery and draft generation for 9.7. CapCut must be installed on the PC
-running Snooker AI. For a custom installation or project location, configure
-`capcut.executable_path` and `capcut.projects_dir` in the YAML configuration.
+CapCut edits, and backs up CapCut's project index. On **Windows CapCut 9.5 or
+later**, it uses the same compatible draft format across app updates. If an
+update changes the project index to an incompatible format, the handoff leaves
+the index untouched and reports the problem. CapCut must be installed on the PC
+running Snooker AI. Native opening has been verified on 9.9.0.4252 with 225
+editable clips and linked source footage. Configure `capcut.executable_path` and
+`capcut.projects_dir` in YAML for a custom installation or project location.
 Discovery checks Windows' registered app-data and installation locations as well
 as the terminal environment, including junctions to another drive. It remembers
 the last verified executable in `data/capcut_installation.json` and rechecks that

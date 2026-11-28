@@ -147,8 +147,9 @@ HTML review interface.
 
 `GET /api/capcut` reports `{available: true, version, executable, projects_dir}`
 or `{available: false, reason}`
-for the local Windows CapCut installation. The current draft adapter supports
-CapCut 9.5 through 9.8. Successful discovery remembers the verified executable locally.
+for the local Windows CapCut installation. Discovery accepts CapCut 9.5 or later.
+Newer builds can use the same draft format if they retain compatibility with it.
+Successful discovery remembers the verified executable locally.
 Each request checks that the file still exists. Missing configured or registered
 paths fall back to other discovery sources, including the saved executable.
 Discovery runs outside the API event loop so other requests stay responsive.

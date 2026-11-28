@@ -1,8 +1,8 @@
 """Editable, local CapCut Desktop projects built from the retained shot list.
 
-CapCut's private draft schema is version-specific. The bundled neutral Windows
-9.5 schema is used for the supported 9.5, 9.6, 9.7 and 9.8 releases. No user's draft,
-effects, or account identifiers are copied.
+The bundled neutral Windows 9.5 draft is the compatibility format for 9.5 and
+later releases. Registration verifies the local project index before updating it.
+No user's draft, effects, or account identifiers are copied.
 Media stays at its original path so trims can be extended without re-encoding.
 """
 
@@ -31,7 +31,7 @@ from snooker_ai.utils.persistence import atomic_text
 
 _store_lock = threading.Lock()
 _SCHEMA = Path(__file__).with_name("assets") / "capcut_9_5.json"
-_SUPPORTED_VERSIONS = ("9.5.", "9.6.", "9.7.", "9.8.")
+_MIN_VERSION = (9, 5)
 _VERSION_PATTERN = r"\d+(?:\.\d+){2,3}"
 
 
@@ -208,10 +208,10 @@ def find_capcut(config: Config) -> CapCutInstallation:
             "Check that its installation drive is available, or set capcut.executable_path to CapCut.exe."
         )
     root, executable, version = found
-    if not version.startswith(_SUPPORTED_VERSIONS):
+    if tuple(int(part) for part in version.split(".")[:2]) < _MIN_VERSION:
         raise CapCutUnavailable(
-            f"CapCut {version} uses an unverified project format. "
-            "This integration supports Windows 9.5 through 9.8."
+            f"CapCut {version} is older than the Windows 9.5 draft format. "
+            "Update CapCut to 9.5 or later to open editable projects."
         )
     # Respect CapCut's configured location when its local index records one.
     projects = root / "User Data" / "Projects" / "com.lveditor.draft"
@@ -287,7 +287,9 @@ def _register_unlocked(project: Path, meta: dict[str, Any]) -> None:
         if not isinstance(index.get("draft_ids", 0), int):
             raise ValueError("unexpected draft counter")
     except (ValueError, UnicodeError) as exc:
-        raise CapCutUnavailable("CapCut's project index is unreadable; it was left untouched.") from exc
+        raise CapCutUnavailable(
+            "CapCut's project index is unreadable or incompatible. It was left untouched."
+        ) from exc
     index["all_draft_store"].insert(0, entry)
     index["draft_ids"] = index.get("draft_ids", 0) + 1
     temporary = index_path.with_name(f".snooker-index-{uuid.uuid4().hex}.tmp")
