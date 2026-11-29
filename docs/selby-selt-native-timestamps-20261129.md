@@ -12,6 +12,8 @@ zero and keeps the original sampling schedule. Later samples still use decoded
 presentation timestamps. Duplicate, backward, and non-finite timestamps and
 incomplete reads still fail with the saved checkpoints available.
 
-The production score scanner completed a three-minute opening interval from the
-exact job input. Regression tests cover native cadence, the half-second score
-sampling clock, and malformed or incomplete streams after the opening image.
+The production score scanner completed the full 14,756.848-second cleaned match
+and saved 58 score readings. The completed scan was saved to the resumed job
+after matching its source and configuration signature. Regression tests cover
+native cadence, the half-second score sampling clock, and malformed or
+incomplete streams after the opening image.
