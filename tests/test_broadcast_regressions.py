@@ -85,6 +85,36 @@ def test_invalid_native_pts_cannot_silently_fall_back_to_average_fps():
         list(frames)
 
 
+@pytest.mark.parametrize('period,indices', [(1 / 25, list(range(1, 16))), (.5, [1, 13])])
+def test_native_sampling_preserves_clock_after_negative_opening_dts(period, indices):
+    # OpenCV reports -40 ms for the opening image of the cleaned Selby–Selt
+    # match. Subsequent images use their original presentation timestamps.
+    pts = [-.04] + [i / 25 for i in range(1, 16)]
+    frames = list(sampled_frames(TimestampCapture(pts), proxy_fps=25,
+        to_source=lambda t: t, start_time=0., end_time=.6, sample_period=period,
+        presentation_timestamps=True))
+    assert [i for i, _, _ in frames] == indices
+    assert [t for _, t, _ in frames] == pytest.approx([pts[i] for i in indices])
+    assert frames[0][2][0, 0, 0] == 2
+
+
+@pytest.mark.parametrize('pts', [[-.08, .04], [-.04, -.04], [0., -.04], [float('nan'), .04]])
+def test_native_sampling_still_rejects_other_invalid_timestamps(pts):
+    frames = sampled_frames(TimestampCapture(pts), proxy_fps=25,
+        to_source=lambda t: t, start_time=0., end_time=.6, sample_period=.5,
+        presentation_timestamps=True)
+    with pytest.raises(IncompleteVideoError, match='presentation timestamps'):
+        list(frames)
+
+
+def test_only_preroll_does_not_count_as_a_complete_native_read():
+    frames = sampled_frames(TimestampCapture([-.04]), proxy_fps=25,
+        to_source=lambda t: t, start_time=0., end_time=.06, sample_period=.5,
+        presentation_timestamps=True)
+    with pytest.raises(IncompleteVideoError, match='Video decoding stopped'):
+        list(frames)
+
+
 def test_green_shadow_cannot_move_the_white_ball_track_to_its_upper_highlight(config):
     image=cv2.imread(str(FIXTURES/'classic_hard/murphy_shaded_cue.jpg'))
     frame=cv2.resize(image,(960,540))
