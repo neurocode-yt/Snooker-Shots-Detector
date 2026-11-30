@@ -10,16 +10,69 @@ const sectionList = document.getElementById("section-list");
 const zoomSlider = document.getElementById("timeline-zoom");
 const startBtn = document.getElementById("start-btn");
 const workflow = document.getElementById("workflow");
+const processingOrder = document.getElementById("processing-order");
+let queueSettingsBusy = false;
+let appliedProcessingOrder = "parallel";
+const UI = window.snookerUI;
+const workflowRadios = [...document.querySelectorAll('[name="highlight-workflow"]')];
+function syncWorkflowChoices() {
+  workflowRadios.forEach((radio) => {
+    radio.checked = radio.value === workflow.value;
+    radio.disabled = workflow.disabled || Boolean([...workflow.options].find((option) => option.value === radio.value)?.disabled);
+  });
+}
+workflowRadios.forEach((radio) => radio.addEventListener("change", () => {
+  workflow.value = radio.value;
+  workflow.dispatchEvent(new Event("change"));
+}));
 // Keep DL available in the backend while its interface is temporarily hidden.
 const DL_ALGO_VISIBLE = false;
 if (DL_ALGO_VISIBLE) {
   workflow.appendChild(document.getElementById("dl-workflow-option").content.cloneNode(true));
 }
 let dlCapability = null;
+let potsAvailable = false;
+let pointsAvailable = false;
+let pointsStatus = "Checking points highlights…";
+let potsStatus = "Checking potted-shots mode…";
+
+async function loadShotSelections() {
+  try {
+    const response = await fetch("/api/shot-selections");
+    if (!response.ok) throw new Error("Restart the app server to enable Potted shots only.");
+    const data = await response.json();
+    const capability = data.selections.find((item) => item.id === "pots_only");
+    potsAvailable = Boolean(capability?.available);
+    potsStatus = capability?.reason || "Potted shots only is unavailable.";
+    const points = data.selections.find((item) => item.id === "pots_and_fouls");
+    pointsAvailable = Boolean(points?.available);
+    pointsStatus = points?.reason || "Restart the app server to enable pots + fouls highlights.";
+  } catch (error) {
+    potsAvailable = false;
+    potsStatus = error.message || String(error);
+    pointsAvailable = false;
+    pointsStatus = "Restart the app server to enable pots + fouls highlights.";
+  }
+  const option = document.getElementById("pots-workflow-option");
+  option.disabled = !potsAvailable;
+  option.title = potsStatus;
+  document.getElementById("points-workflow-option").disabled = !pointsAvailable;
+  document.getElementById("points-workflow-option").title = pointsStatus;
+  updateWorkflow();
+  refreshJobs();
+}
 
 function updateStartAvailability() {
-  startBtn.disabled = !sourceDuration || workflow.disabled
+  const pending = uploadEntries.filter((entry) => !entry.jobId).length;
+  startBtn.disabled = (uploadEntries.length === 1 && !sourceDuration && !previewUnavailable) || !pending || workflow.disabled || queueSettingsBusy
+    || (workflow.value === "pots_only" && !potsAvailable)
+    || (workflow.value === "pots_and_fouls" && !pointsAvailable)
     || (workflow.value === "dl_algo" && !dlCapability?.available);
+  if (!pending && uploadEntries.length) startBtn.textContent = "Videos submitted";
+  else if (uploadEntries.length > 1) startBtn.textContent = `Submit ${pending} ${pending === 1 ? "video" : "videos"}`;
+  else if (uploadEntries[0]?.error) startBtn.textContent = "Retry submission";
+  if (pending && processingOrder.value === "sequential") startBtn.textContent = `Add ${pending} ${pending === 1 ? "video" : "videos"} to queue`;
+  syncWorkflowChoices();
 }
 
 async function loadAlgorithms() {
@@ -39,15 +92,19 @@ async function loadAlgorithms() {
 function updateWorkflow() {
   const classic = workflow.value === "classic";
   const dl = DL_ALGO_VISIBLE && workflow.value === "dl_algo";
+  const pots = workflow.value === "pots_only";
+  const points = workflow.value === "pots_and_fouls";
   document.getElementById("workflow-heading").textContent = classic
-    ? "Upload & analyze" : dl ? "DL Algo" : "Create snooker highlights";
+    ? "Prepare your match" : dl ? "DL Algo" : "Create highlights";
   document.getElementById("workflow-description").textContent = classic
-    ? "Detect shots, then open the previous editor with preview, timeline, shot controls, and export buttons."
+    ? "Detect shots, then choose and trim your highlights in the editor."
+    : points ? "Keep pots, fouls and confirmed points increases, plus the opening and final shot of each identified frame."
+    : pots ? "Keep confirmed scoring pots, plus the opening and final shot of each identified frame."
     : dl ? "Create highlights with DL Algo. Results are saved as a separate job."
-      : "Upload the entire match. Remove waiting and setup footage, then export with mix transitions.";
+      : "Detect shots and create a finished highlights video automatically.";
   const status = document.getElementById("algorithm-status");
-  status.classList.toggle("hidden", !dl);
-  status.textContent = dlCapability?.available
+  status.classList.toggle("hidden", !dl && (!pots || potsAvailable) && (!points || pointsAvailable));
+  status.textContent = points ? pointsStatus : pots ? potsStatus : dlCapability?.available
     ? "Experimental DL Algo is ready for comparison. Accuracy on new matches has not been verified."
     : dlCapability?.reason || "Checking DL Algo readiness…";
   document.getElementById("pre-editor-heading").textContent = classic
@@ -56,16 +113,19 @@ function updateWorkflow() {
     ? "Split around frame breaks and delete those sections, or keep the whole video. Your original video is never changed."
     : "Keep the whole video and start. Shot detection, cutting, and export run automatically.";
   startBtn.textContent = classic ? "Prepare & start analysis"
-    : dl ? "Create with DL Algo" : "Create video automatically";
+    : dl ? "Create with DL Algo" : points ? "Create pots + fouls highlights" : pots ? "Create pots-only highlights" : "Create highlights";
   updateStartAvailability();
 }
 
 workflow.addEventListener("change", () => {
   updateWorkflow();
+  if (["pots_only", "pots_and_fouls"].includes(workflow.value)) loadShotSelections();
   if (workflow.value === "dl_algo") loadAlgorithms();
 });
 
 let sourceDuration = 0;
+let uploadEntries = [];
+let previewUnavailable = false;
 let sections = [];
 let selectedSectionId = null;
 let nextSectionId = 1;
@@ -77,6 +137,7 @@ let draggingPlayhead = false;
 let dragPointerClientX = 0;
 let dragScrollFrame = 0;
 updateWorkflow();
+loadShotSelections();
 loadAlgorithms();
 setInterval(() => {
   if (workflow.value === "dl_algo" && !dlCapability?.available && !document.hidden) {
@@ -201,7 +262,7 @@ function renderEditor() {
   const kept = sections.filter((section) => !section.deleted);
   const keptDuration = kept.reduce((sum, section) => sum + section.end - section.start, 0);
   document.getElementById("edit-summary").textContent = (
-    `${kept.length} kept · ${fmt(keptDuration)} · removed ${fmt(sourceDuration - keptDuration)}`
+    sourceDuration - keptDuration < .001 ? "Full match selected" : `${UI.time(keptDuration)} kept`
   );
   document.getElementById("zoom-label").textContent = `${timelineZoom}×`;
   zoomSlider.value = String(timelineZoom);
@@ -222,6 +283,7 @@ function initializeEditor(duration) {
   editHistory = [];
   redoHistory = [];
   preEditor.classList.remove("hidden");
+  document.getElementById("edit-summary").textContent = "Full match selected";
   updateStartAvailability();
   window.requestAnimationFrame(renderEditor);
 }
@@ -407,72 +469,246 @@ async function restartJob(jobId) {
 }
 
 const capcutJobMessages = new Map();
+const libraryMessages = new Map();
+const libraryPending = new Map();
+let visibleJobs = 20;
 
-async function refreshJobs() {
-  const el = document.getElementById("jobs");
-  // Preserve a pending handoff and its result while the periodic job poll runs.
-  if (el.querySelector("[data-capcut-active]")) return;
+async function continueJob(jobId, button) {
+  const item = button.closest(".job-item");
+  item.dataset.continueActive = "true";
+  button.disabled = true;
+  button.textContent = "Continuing…";
   try {
-    const [res, capcut] = await Promise.all([fetch("/api/jobs"), window.snookerCapCut.load()]);
-    const jobs = (await res.json()).filter(
-      (job) => DL_ALGO_VISIBLE || job.algorithm !== "dl_algo",
-    );
-    if (!jobs.length) {
-      el.innerHTML = "<p class='meta'>No jobs yet.</p>";
-      return;
+    const response = await fetch(`/api/jobs/${jobId}/continue`, { method: "POST" });
+    if (!response.ok) {
+      const error = await response.json();
+      throw new Error(error.detail || "Could not continue processing");
     }
-    el.innerHTML = jobs
-      .slice(0, 20)
-      .map(
-        (job) => `
-      <div class="job-item">
-        <div>
-          <strong>${job.job_id}</strong>
-          <div class="meta">${job.algorithm === "dl_algo" ? "DL Algo · " : ""}${job.status || ""} · ${(job.progress * 100 || 0).toFixed(0)}% · ${job.message || ""}</div>
-        </div>
-        <div class="job-actions">
-          <button type="button" class="btn-restart" data-job-id="${job.job_id}">Restart</button>
-          ${job.download_url ? `<a href="${job.download_url}">Download video</a>` : ""}
-          ${["completed", "ready_for_review"].includes(job.status) ? `<button type="button" class="btn-capcut" data-job-id="${job.job_id}" ${capcut.available ? "" : "disabled"}>Open in CapCut</button>` : ""}
-          <a href="/review/${job.job_id}?editor=classic">${job.algorithm === "dl_algo" ? "Open DL Algo editor" : "Open classic editor"}</a>
-        </div>
-      </div>`,
-      )
-      .join("");
-    el.querySelectorAll(".btn-capcut").forEach((button) => {
-      button.title = capcut.available
-        ? "Create a new CapCut project with separate editable shots"
-        : capcut.reason;
-      const message = capcutJobMessages.get(button.dataset.jobId);
-      if (message) {
-        const status = document.createElement("p");
-        status.className = "capcut-status muted";
-        status.setAttribute("role", "status");
-        status.textContent = message;
-        button.closest(".job-item").querySelector("div").appendChild(status);
-      }
-    });
+    await refreshJobs();
   } catch (error) {
-    el.innerHTML = `<p class="meta">Could not load jobs: ${error}</p>`;
+    button.disabled = false;
+    button.textContent = "Continue";
+    alert(error.message || error);
+  } finally {
+    delete item.dataset.continueActive;
+    refreshJobs();
   }
 }
 
+let libraryJobs = [];
+const libraryProjects = window.snookerLibraryProjects.create({getJobs:()=>libraryJobs,refresh:refreshJobs,render:renderJobs});
+let libraryFilter = "all";
+let libraryCapcut = {available: false, reason: "Checking CapCut…"};
+const libraryPolling = window.snookerPolling.create(loadJobs, {
+  isActive: () => libraryPending.size>0 || libraryJobs.some(UI.active), activeMs: 2500,
+});
+window.addEventListener('snooker:work-changed', () => libraryPolling.refresh());
+
+function refreshJobs() {
+  window.snookerWork?.refresh();
+  return libraryPolling.refresh();
+}
+
+async function libraryResponse(response) {
+  const data = await response.json();
+  if (!response.ok) throw new Error(typeof data.detail==='string' ? data.detail : 'Could not complete this action. Please retry.');
+  return data;
+}
+
+async function createLibraryVersion(button) {
+  const group = window.snookerLibrary.groups(libraryJobs).find(item=>item.key===button.dataset.family);
+  if (!group?.base) return;
+  const selection = button.dataset.selection;
+  const key = window.snookerLibraryView.actionKey(group.key,selection);
+  if (libraryPending.has(key)) return;
+  libraryPending.set(key,true); libraryMessages.delete(key); renderJobs();
+  try {
+    const response = await fetch(`/api/jobs/${encodeURIComponent(group.base.job_id)}/versions/${encodeURIComponent(selection)}`,{method:'POST'});
+    if (response.status===404) throw new Error('Restart the app server to enable highlight versions.');
+    const data = await libraryResponse(response);
+    libraryMessages.set(key,data.status==='ready'?'This version is ready.':'Version queued. Follow its progress here or under Current work.');
+  } catch(error) { libraryMessages.set(key,error.message); }
+  finally { libraryPending.delete(key); await refreshJobs(); renderJobs(); }
+}
+
+async function exportLibraryVersion(jobId) {
+  const job = libraryJobs.find(job=>job.job_id===jobId);
+  if (!job || UI.active(job) || libraryPending.has(jobId)) return;
+  libraryPending.set(jobId,true); libraryMessages.set(jobId,'Creating the MP4 for this version…'); renderJobs();
+  try {
+    const request = fetch(`/api/jobs/${encodeURIComponent(jobId)}/export`,{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({mode:job.mode||'strict',export_clips:false,export_joined:true})});
+    refreshJobs();
+    const data = await libraryResponse(await request);
+    libraryMessages.set(jobId,data.status==='paused'?'Export paused. Resume it under Current work.':'This version is ready to download.');
+  } catch(error) { libraryMessages.set(jobId,error.message); }
+  finally { libraryPending.delete(jobId); await refreshJobs(); renderJobs(); }
+}
+
+async function recheckLibraryScores(jobId) {
+  if (libraryPending.has(jobId)) return;
+  libraryPending.set(jobId,true); renderJobs();
+  try {
+    const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/recheck-scores`,{method:'POST'});
+    if (response.status===404) throw new Error('Restart the app server to enable score rechecks.');
+    const data = await libraryResponse(response);
+    libraryMessages.set(jobId,data.status==='ready'?'Rechecked version is ready.':'Score recheck queued as a separate version. Follow Current work.');
+  } catch(error) { libraryMessages.set(jobId,error.message); }
+  finally { libraryPending.delete(jobId); await refreshJobs(); renderJobs(); }
+}
+
+function showQueue(queue) {
+  if (!queueSettingsBusy) {
+    processingOrder.value = queue.processing_order || "parallel";
+    appliedProcessingOrder = processingOrder.value;
+    processingOrder.disabled = !queue.processing_order;
+  }
+  processingOrder.querySelector('[value="parallel"]').textContent = `Parallel (up to ${queue.max_workers} at once)`;
+  const order = queue.processing_order === "sequential" ? "One video at a time" : `Up to ${queue.max_workers} ${queue.max_workers === 1 ? "match" : "matches"} at once`;
+  document.getElementById("queue-capacity").textContent = `${order} · ${queue.processing} processing · ${queue.waiting} waiting. Waiting videos start automatically; you can add more anytime.`;
+  updateWorkflow();
+}
+
+processingOrder.addEventListener("change", async () => {
+  if (queueSettingsBusy) return;
+  queueSettingsBusy = true;
+  processingOrder.disabled = true;
+  updateStartAvailability();
+  const status = document.getElementById("queue-settings-status");
+  status.classList.remove("hidden");
+  status.textContent = "Saving processing order…";
+  try {
+    const response = await fetch("/api/queue", {method: "PUT", headers: {"Content-Type": "application/json"}, body: JSON.stringify({processing_order: processingOrder.value})});
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || "Could not save processing order");
+    queueSettingsBusy = false;
+    showQueue(data);
+    status.textContent = data.processing_order === "sequential"
+      ? "Queue enabled. Running videos keep going; each waiting video starts after the previous one finishes."
+      : "Parallel processing enabled. Waiting videos start as processing slots become available.";
+  } catch (error) {
+    processingOrder.value = appliedProcessingOrder;
+    status.textContent = error.message || String(error);
+  } finally {
+    queueSettingsBusy = false;
+    processingOrder.disabled = false;
+    updateWorkflow();
+    refreshJobs();
+  }
+});
+
+function renderJobs() {
+  libraryProjects.sync(libraryFilter,document.getElementById('job-search').value);
+  window.snookerLibraryView.render({jobs:libraryJobs,filter:libraryFilter,visible:visibleJobs,
+    pointsAvailable,potsAvailable,capcut:libraryCapcut,pending:libraryPending,
+    messages:libraryMessages,capcutMessages:capcutJobMessages,refresh:renderJobs,
+    selected:libraryProjects.selected,projectBusy:libraryProjects.isBusy()});
+}
+
+async function loadJobs() {
+  try {
+    const hadActive = libraryJobs.some(UI.active);
+    const [res, capcut, queueResponse] = await Promise.all([fetch("/api/jobs"), window.snookerCapCut.load(), fetch("/api/queue")]);
+    if (!res.ok) throw new Error("The video library could not be loaded. Retrying shortly.");
+    libraryJobs = (await res.json()).filter((job) => DL_ALGO_VISIBLE || job.algorithm !== "dl_algo")
+      .sort((left, right) => Number(right.created_at || 0) - Number(left.created_at || 0));
+    libraryCapcut = capcut;
+    if (hadActive!==libraryJobs.some(UI.active)) window.snookerWork?.refresh();
+    if (queueResponse.ok) {
+      const queue = await queueResponse.json();
+      showQueue(queue);
+    } else {
+      document.getElementById("queue-capacity").textContent = "Restart the app server to enable the batch queue.";
+    }
+    document.getElementById("library-status").classList.add("hidden");
+    renderJobs();
+    return true;
+  } catch (error) {
+    const status = document.getElementById("library-status");
+    status.textContent = error.message || String(error);
+    status.classList.remove("hidden");
+    return false;
+  }
+}
+
+const dropZone = document.getElementById("file-drop-zone");
+["dragenter", "dragover"].forEach((eventName) => dropZone.addEventListener(eventName, (event) => {
+  event.preventDefault();
+  if (!fileInput.disabled) dropZone.classList.add("drag-over");
+}));
+["dragleave", "drop"].forEach((eventName) => dropZone.addEventListener(eventName, () => dropZone.classList.remove("drag-over")));
+dropZone.addEventListener("drop", (event) => {
+  event.preventDefault();
+  if (fileInput.disabled || !event.dataTransfer.files.length) return;
+  const files = new DataTransfer();
+  [...event.dataTransfer.files].forEach((file) => files.items.add(file));
+  fileInput.files = files.files;
+  fileInput.dispatchEvent(new Event("change"));
+});
+document.getElementById("job-search").addEventListener("input", () => { visibleJobs = 20; renderJobs(); });
+document.querySelectorAll("[data-job-filter]").forEach((button) => button.addEventListener("click", () => {
+  libraryFilter = button.dataset.jobFilter;
+  visibleJobs = 20;
+  document.querySelectorAll(".job-menu[open]").forEach((menu) => { menu.open = false; });
+  renderJobs();
+}));
+document.addEventListener("click", (event) => {
+  document.querySelectorAll(".menu[open]").forEach((menu) => {
+    if (!menu.contains(event.target)) menu.open = false;
+  });
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") document.querySelectorAll(".menu[open]").forEach((menu) => { menu.open = false; menu.querySelector("summary").focus(); });
+});
+
 fileInput.addEventListener("change", (event) => {
   const file = event.target.files[0];
-  document.getElementById("file-name").textContent = file ? file.name : "Choose a snooker video…";
+  uploadEntries = [...event.target.files].map((file) => ({file, state: "Selected"}));
+  renderUploadEntries();
+  const batch = uploadEntries.length > 1;
+  previewUnavailable = false;
+  document.getElementById("file-name").textContent = batch ? `${uploadEntries.length} videos selected` : file ? file.name : "Choose videos or drop them here";
+  document.getElementById("file-meta").textContent = batch ? "Each match gets its own progress, highlights and checkpoints" : file ? `${(file.size / 1024 / 1024).toFixed(1)} MB · Reading video…` : "Select one or several matches · MP4, MOV, MKV, AVI or WebM";
+  document.getElementById("file-action").textContent = file ? "Change selection" : "Browse files";
+  document.getElementById("batch-trim-note").classList.toggle("hidden", !batch);
+  dropZone.classList.toggle("has-file", Boolean(file));
   startBtn.disabled = true;
   preEditor.classList.add("hidden");
   sourceDuration = 0;
   sections = [];
   if (localVideoUrl) URL.revokeObjectURL(localVideoUrl);
-  localVideoUrl = file ? URL.createObjectURL(file) : null;
+  sourcePreview.pause();
+  sourcePreview.removeAttribute("src");
+  localVideoUrl = file && !batch ? URL.createObjectURL(file) : null;
   if (localVideoUrl) sourcePreview.src = localVideoUrl;
+  updateWorkflow();
 });
 
+function renderUploadEntries() {
+  const list = document.getElementById("upload-files");
+  list.classList.toggle("hidden", !uploadEntries.length);
+  list.innerHTML = uploadEntries.map((entry) => `<li><div><strong>${UI.escape(entry.file.name)}</strong><small>${UI.escape(entry.error || entry.state)}</small></div>${entry.jobId ? `<a href="/review/${encodeURIComponent(entry.jobId)}?editor=classic">View progress ↗</a>` : ""}</li>`).join("");
+}
+
 sourcePreview.addEventListener("loadedmetadata", () => {
+  if (uploadEntries.length !== 1 || !localVideoUrl) return;
   if (Number.isFinite(sourcePreview.duration) && sourcePreview.duration > 0) {
+    previewUnavailable = false;
     initializeEditor(sourcePreview.duration);
+    const file = fileInput.files[0];
+    document.getElementById("file-meta").textContent = `${UI.time(sourcePreview.duration)} · ${(file.size / 1024 / 1024).toFixed(1)} MB`;
+    document.getElementById("trim-options").open = false;
   }
+});
+sourcePreview.addEventListener("error", () => {
+  if (uploadEntries.length !== 1 || !localVideoUrl) return;
+  previewUnavailable = true;
+  preEditor.classList.add("hidden");
+  document.getElementById("file-meta").textContent = "Browser preview unavailable. You can still process the full match.";
+  updateStartAvailability();
+});
+document.getElementById("trim-options").addEventListener("toggle", (event) => {
+  if (event.currentTarget.open) requestAnimationFrame(renderEditor);
 });
 sourcePreview.addEventListener("timeupdate", () => {
   updatePlayhead({ ensureVisible: !sourcePreview.paused });
@@ -498,7 +734,7 @@ timelineViewport.addEventListener("wheel", (event) => {
   setZoom(event.deltaY < 0 ? timelineZoom * 2 : timelineZoom / 2);
 }, { passive: false });
 document.addEventListener("keydown", (event) => {
-  if (!sourceDuration || preEditor.classList.contains("hidden")) return;
+  if (!sourceDuration || preEditor.classList.contains("hidden") || !document.getElementById("trim-options").open) return;
   if (
     event.target.matches('textarea, select, input:not([type="range"])')
     || event.target.isContentEditable
@@ -522,8 +758,8 @@ window.addEventListener("beforeunload", () => {
 
 document.getElementById("upload-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const file = fileInput.files[0];
-  if (!file || !sourceDuration) return;
+  if (startBtn.disabled || !uploadEntries.length) return;
+  const batch = uploadEntries.length > 1;
   const keepRanges = mergedKeepRanges();
   const wrap = document.getElementById("progress-wrap");
   const fill = document.getElementById("progress-fill");
@@ -539,7 +775,7 @@ document.getElementById("upload-form").addEventListener("submit", async (event) 
       return;
     }
   }
-  if (!keepRanges.length) {
+  if (!batch && !keepRanges.length && !previewUnavailable) {
     text.textContent = "Keep at least one section before starting analysis.";
     wrap.classList.remove("hidden");
     return;
@@ -548,78 +784,89 @@ document.getElementById("upload-form").addEventListener("submit", async (event) 
   wrap.classList.remove("hidden");
   startBtn.disabled = true;
   workflow.disabled = true;
-  text.textContent = "Uploading original video…";
-  fill.style.width = "4%";
+  fileInput.disabled = true;
+  syncWorkflowChoices();
+  text.textContent = "Submitting your videos…";
+  fill.style.width = "0%";
 
   try {
-    const formData = new FormData();
-    formData.append("file", file);
-    const upload = await fetch("/api/upload", { method: "POST", body: formData });
-    if (!upload.ok) throw new Error(await upload.text());
-    let { path } = await upload.json();
-
-    const fullSourceKept = (
+    const fullSourceKept = batch || previewUnavailable || (
       keepRanges.length === 1
       && keepRanges[0].start <= 0.001
       && keepRanges[0].end >= sourceDuration - 0.001
     );
-    if (!fullSourceKept) {
-      text.textContent = "Creating cleaned match from kept sections…";
-      fill.style.width = "7%";
-      const preprocess = await fetch("/api/preprocess", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ source_path: path, ranges: keepRanges }),
-      });
-      if (!preprocess.ok) throw new Error(await preprocess.text());
-      ({ path } = await preprocess.json());
+    if (!batch && !uploadEntries[0].sourcePath) uploadEntries[0].ranges = fullSourceKept ? null : keepRanges;
+    const options = {mode, algorithm, selection: ["pots_only", "pots_and_fouls"].includes(workflow.value) ? workflow.value : "all", resume: true, auto_export: autoExport};
+    async function readResponse(response) {
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "Could not submit this video");
+      return data;
     }
-
-    text.textContent = "Starting AI analysis…";
-    fill.style.width = "10%";
-    const start = await fetch("/api/jobs", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ source_path: path, mode, algorithm, resume: true, auto_export: autoExport }),
-    });
-    if (!start.ok) throw new Error(await start.text());
-    const { job_id: jobId } = await start.json();
-    text.textContent = `Job ${jobId} running…`;
-
-    const poll = setInterval(async () => {
-      const response = await fetch(`/api/jobs/${jobId}/progress`);
-      const metadata = await response.json();
-      const progress = Math.max(10, (metadata.progress || 0) * 100);
-      fill.style.width = `${progress}%`;
-      text.textContent = `${metadata.status}: ${metadata.message || ""}`;
-      if (["ready_for_review", "completed", "failed"].includes(metadata.status)) {
-        clearInterval(poll);
-        workflow.disabled = false;
-        updateStartAvailability();
-        refreshJobs();
-        if (metadata.status === "failed") {
-          text.textContent = `Failed: ${metadata.error || metadata.message}`;
-        } else if (metadata.status === "completed") {
-          text.textContent = metadata.message || "Finished video ready.";
-          if (metadata.download_url) {
-            const download = document.createElement("a");
-            download.href = metadata.download_url;
-            download.textContent = " Download finished video";
-            text.appendChild(download);
+    const result = await window.snookerBatch.submit(uploadEntries, options, {
+      upload: async (file) => {
+        const data = new FormData();
+        data.append("file", file);
+        return (await readResponse(await fetch("/api/upload", {method: "POST", body: data}))).path;
+      },
+      preprocess: async (path, ranges) => (await readResponse(await fetch("/api/preprocess", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({source_path: path, ranges}),
+      }))).path,
+      start: async (path, settings, entry) => {
+        // A stable id prevents duplicate processing after a lost HTTP response.
+        entry.requestId ||= `batch-${crypto.randomUUID()}`;
+        try {
+          return (await readResponse(await fetch("/api/jobs", {
+            method: "POST", headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({...settings, source_path: path, job_id: entry.requestId, submission_token: entry.requestId}),
+          }))).job_id;
+        } catch (error) {
+          const lookup = await fetch(`/api/jobs/${entry.requestId}`);
+          if (lookup.ok) {
+            const job = await lookup.json();
+            if (job.running || UI.finished(job) || UI.stopped(job)) return entry.requestId;
           }
-        } else {
-          window.location.href = `/review/${jobId}?editor=classic`;
+          throw error;
         }
-      }
-    }, 1500);
+      },
+      changed: () => {
+        renderUploadEntries();
+        const done = uploadEntries.filter((entry) => entry.jobId || entry.error).length;
+        const percent = Math.round(done / uploadEntries.length * 100);
+        fill.style.width = `${percent}%`;
+        fill.parentElement.setAttribute("aria-valuenow", String(percent));
+        text.textContent = `${done} of ${uploadEntries.length} submissions handled. Follow processing in Your videos below.`;
+        refreshJobs();
+      },
+    });
+    text.textContent = `${result.submitted} ${result.submitted === 1 ? "video" : "videos"} submitted. ${result.failed ? `${result.failed} could not be submitted. Retry uses the same settings and trims; choose the videos again to change them.` : "You can add more videos now. Follow each match in Your videos below."}`;
   } catch (error) {
     text.textContent = `Error: ${error.message || error}`;
+  } finally {
     workflow.disabled = false;
-    updateStartAvailability();
+    fileInput.disabled = false;
+    updateWorkflow();
+    refreshJobs();
   }
 });
 
 document.getElementById("jobs").addEventListener("click", (event) => {
+  const recheckButton = event.target.closest('.btn-recheck-scores');
+  if (recheckButton?.dataset.jobId) { recheckLibraryScores(recheckButton.dataset.jobId); return; }
+  const createButton = event.target.closest('.btn-create-version');
+  if (createButton) { createLibraryVersion(createButton); return; }
+  const exportButton = event.target.closest('.btn-export-version');
+  if (exportButton?.dataset.jobId) { exportLibraryVersion(exportButton.dataset.jobId); return; }
+  const shortsButton = event.target.closest(".btn-shorts");
+  if (shortsButton?.dataset.jobId) {
+    window.snookerShorts.open(shortsButton.dataset.jobId, shortsButton);
+    return;
+  }
+  const continueButton = event.target.closest(".btn-continue");
+  if (continueButton?.dataset.jobId) {
+    continueJob(continueButton.dataset.jobId, continueButton);
+    return;
+  }
   const capcutButton = event.target.closest(".btn-capcut");
   if (capcutButton?.dataset.jobId) {
     const item = capcutButton.closest(".job-item");
@@ -629,7 +876,7 @@ document.getElementById("jobs").addEventListener("click", (event) => {
       status = document.createElement("p");
       status.className = "capcut-status muted";
       status.setAttribute("role", "status");
-      item.querySelector("div").appendChild(status);
+      item.querySelector(".job-copy").appendChild(status);
     }
     window.snookerCapCut.open(capcutButton.dataset.jobId, capcutButton, status).finally(() => {
       capcutJobMessages.set(capcutButton.dataset.jobId, status.textContent);
@@ -643,5 +890,8 @@ document.getElementById("jobs").addEventListener("click", (event) => {
   }
 });
 
-refreshJobs();
-setInterval(refreshJobs, 10000);
+libraryPolling.start();
+document.getElementById("show-more-jobs").addEventListener("click", () => {
+  visibleJobs += 20;
+  renderJobs();
+});

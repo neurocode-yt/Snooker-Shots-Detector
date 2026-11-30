@@ -1,6 +1,7 @@
 """Analysis can create the finished video without a review/export request."""
 
 from pathlib import Path
+import json
 
 import pytest
 from fastapi.testclient import TestClient
@@ -27,6 +28,8 @@ def test_analysis_finishes_automatically_even_with_uncertain_diagnostics(
             shots=[ShotRecord(shot_id=1, cue_strike=2, clip_start=0, clip_end=5, manual_review_required=True)],
         )
         JobStore(config).save_analysis(result)
+        (JobStore(config).job_dir(job_id)/'detection_diagnostics.json').write_text(
+            json.dumps({'unresolved_scoring_gaps':[{'start':10,'end':22,'points':1}]}))
         progress(1.0, "ready_for_review", "Detected one shot")
         return result
 
@@ -45,7 +48,9 @@ def test_analysis_finishes_automatically_even_with_uncertain_diagnostics(
         started = client.post("/api/jobs", json={"source_path": str(source), "auto_export": auto_export})
         assert started.status_code == 200
         job_id = started.json()["job_id"]
+        assert client.app.state.match_queue.wait_idle()
         progress = client.get(f"/api/jobs/{job_id}/progress").json()
+        assert progress['scoring_gaps_unresolved']==[{'start':10,'end':22,'points':1}]
         assert progress["status"] == ("completed" if auto_export else "ready_for_review")
         if auto_export:
             assert len(exports) == 1
@@ -75,6 +80,7 @@ def test_no_shots_does_not_offer_an_old_export_as_new_output(config, tmp_path, m
     with TestClient(create_app(config)) as client:
         response = client.post("/api/jobs", json={"source_path": str(source), "job_id": job_id})
         assert response.status_code == 200
+        assert client.app.state.match_queue.wait_idle()
         progress = client.get(f"/api/jobs/{job_id}/progress").json()
         assert progress["status"] == "completed"
         assert progress["download_url"] is None

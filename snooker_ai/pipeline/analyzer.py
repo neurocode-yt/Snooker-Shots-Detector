@@ -2,8 +2,8 @@
 Main analysis pipeline.
 
 Phase 1 flow:
-  validate → proxy → sample frames → table/motion/scene features
-  → strike fusion → replay filter → state machine → segments
+  validate â†’ proxy â†’ sample frames â†’ table/motion/scene features
+  â†’ strike fusion â†’ replay filter â†’ state machine â†’ segments
 """
 
 from __future__ import annotations
@@ -11,11 +11,15 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-import os
+import multiprocessing
 import threading
 import time
+from dataclasses import asdict
+from zipfile import BadZipFile
 from bisect import bisect_left, bisect_right
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
+from contextvars import copy_context
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -23,6 +27,8 @@ import cv2
 import numpy as np
 
 from snooker_ai.config import Config
+from snooker_ai.utils.persistence import RecoverySaveError
+from snooker_ai.utils.work_control import WorkPaused, check_pause, current_control
 from snooker_ai.event_fusion.strike import StrikeDetector
 from snooker_ai.event_fusion.rack_idle import RackIdleGate
 from snooker_ai.ingestion.probe import validate_video
@@ -39,6 +45,13 @@ from snooker_ai.scene_detection.table_context import (
 from snooker_ai.segmentation.builder import SegmentBuilder
 from snooker_ai.segmentation.visual_tail import VisualTailDetector
 from snooker_ai.segmentation.portrait import PortraitCutawayDetector
+from snooker_ai.pot_detection.scoreboard import ScoreboardReader, ScoreReading
+from snooker_ai.pot_detection.recall import scoring_gap_proposals, scoring_object_contact, scoring_collision_contact
+from snooker_ai.pot_detection.depth_launch import scoring_depth_contact
+from snooker_ai.pot_detection.white_reacquisition import scoring_white_contact
+from snooker_ai.pot_detection.source_scores import cached_source_markers, scan_source_scores
+from snooker_ai.pot_detection.frame_context import frame_ranges, rack_cut_contact
+from snooker_ai.pot_detection.camera_return import recover_cut_contacts
 from snooker_ai.table_detection.localizer import TableLocalizer, TableObservation
 from snooker_ai.temporal_model.state_machine import ShotStateMachine
 from snooker_ai.tracking.tracker import BallTracker
@@ -57,12 +70,17 @@ from snooker_ai.types import (
 from snooker_ai.utils.logging import get_logger
 from snooker_ai.utils.acceleration import configure_acceleration
 from snooker_ai.utils.timebase import TimeMapper
-from snooker_ai.utils.video import open_capture, sampled_frames
+from snooker_ai.utils.video import IncompleteVideoError, open_capture, sampled_frames
+from snooker_ai.utils.persistence import atomic_text
+from snooker_ai.pipeline.checkpoints import load_snapshot, save_snapshot
+from snooker_ai.pipeline.contact_workers import (
+    contact_worker_count, extract_contact, extract_contact_process, init_contact_process,
+)
 
 logger = get_logger("pipeline")
 
 ProgressCb = Callable[[float, str, str], None]
-_CACHE_VERSION = 38
+_CACHE_VERSION = 46
 
 
 class Analyzer:
@@ -91,6 +109,7 @@ class Analyzer:
         self._coarse_context_reference: list[FrameFeatures] = []
         self._confirmed_target_returns: list[tuple[float, float]] = []
         self._detection_diagnostics: dict = {"stages": [], "native_proposals": []}
+        self._proxy_capture_info: dict[tuple, tuple[float, int, int]] = {}
 
     def analyze(
         self,
@@ -104,7 +123,7 @@ class Analyzer:
         def report(p: float, stage: str, msg: str = "") -> None:
             if progress:
                 progress(p, stage, msg)
-            logger.info("[%.0f%%] %s — %s", p * 100, stage, msg)
+            logger.info("[%.0f%%] %s â€” %s", p * 100, stage, msg)
 
         checkpoint_path = self.job_dir / "checkpoint.json"
         analysis_path = self.job_dir / "analysis.json"
@@ -123,10 +142,13 @@ class Analyzer:
                 result = AnalysisResult.model_validate(data)
                 self._restore_legacy_replay_annotations(result.features, data.get("features", []))
                 prior_result = result
-                if result.analysis_signature == result_signature:
+                if (result.analysis_signature == result_signature
+                        and self._scan_is_complete(result.features, result.original_duration)):
                     if result.mode != mode:
                         result = self._rebuild_segments(result, mode)
                         self._save_result(result)
+                    else:
+                        self._save_timeline(result)
                     report(1.0, JobStatus.READY_FOR_REVIEW.value, "Resumed from saved analysis")
                     return result
                 logger.info("Saved analysis is stale; rebuilding with current detection settings")
@@ -145,6 +167,9 @@ class Analyzer:
         proxy = generate_proxy(source, proxy_dir, metadata, self.config)
 
         cached = self._load_coarse_cache(analysis_signature) if resume else None
+        if cached is not None and not self._scan_is_complete(cached[0], metadata.duration):
+            logger.warning("Coarse checkpoint did not cover the whole video; continuing extraction")
+            cached = None
         if cached is not None:
             features, scenes, candidates = cached
             if self._repair_pathological_replay_labels(features, scenes):
@@ -177,7 +202,12 @@ class Analyzer:
                 ),
                 collect_scene_observations=True,
                 checkpoint_stage="coarse_features",
+                checkpoint_signature=analysis_signature,
+                resume=resume,
             )
+
+            if not self._scan_is_complete(features, metadata.duration):
+                raise IncompleteVideoError("The full video scan is incomplete. Use Continue to resume.")
 
             report(0.68, JobStatus.DETECTING.value, "Detecting camera scenes")
             scenes = self.scene_det.detect_from_observations(
@@ -319,6 +349,84 @@ class Analyzer:
             })
             features = self.state_machine.label(features)
 
+        review_ranges = []
+        readings = []
+        score_recall = self.config.get("analysis.scoreboard_recall", True)
+        if score_recall:
+            # Read the original overlay once. Replay markers also apply to
+            # camera-return contacts, most importantly at the edge of inserts.
+            readings = scan_source_scores(source, metadata.duration, self.config, self.job_dir,
+                progress=lambda p, msg: report(.912+.002*p, JobStatus.REFINING.value, msg))
+            markers = cached_source_markers(source, metadata.duration, self.config, self.job_dir)
+            if markers:
+                features = self._merge_feature_layers(features, [FrameFeatures(
+                    **marker, observation_valid=False) for marker in markers])
+                self.replay_det.mark_candidates(candidates, features)
+
+        has_native = any(f.observation_fps >= 20 for f in features)
+        preliminary = (self.segmenter.build(candidates, features, metadata.duration, mode)
+                       if score_recall or has_native else [])
+        if has_native:
+            # A discarded sparse proposal must not hide the real stroke around
+            # the camera switch. Compare with contacts that survived segmentation.
+            returned = recover_cut_contacts(features, preliminary, source)
+            if returned:
+                recovered = self._screen_new_contacts(
+                    source, candidates, returned, features, rack_reference, preparation_intervals
+                )
+                if recovered:
+                    candidates = self._deduplicate_candidates(
+                        [c for c in candidates
+                         if all(abs(c.timestamp-n.timestamp) >= .60 for n in recovered)] + recovered
+                    )
+                    if score_recall:
+                        preliminary = self.segmenter.build(candidates, features, metadata.duration, mode)
+                self._record_detection_stage('camera_return_recall', candidates, extra={
+                    'visually_confirmed': len(recovered),
+                })
+        if score_recall:
+            accepted_contact_times = {shot.cue_strike for shot in preliminary}
+            matched_updates = {}
+            proposals = scoring_gap_proposals(readings, preliminary, metadata.duration,
+                                              matched_updates=matched_updates)
+            for candidate in candidates:
+                candidate.evidence.update(matched_updates.get(candidate.timestamp, {}))
+            if proposals:
+                review_ranges = [{'start':p.uncertainty_start,'end':p.uncertainty_end,
+                                  'score_update_time':p.evidence['score_update_time'],
+                                  'points':p.evidence['score_delta']} for p in proposals]
+                report(.915, JobStatus.REFINING.value, f"Visually checking {len(proposals)} scoring gaps")
+                proposed, observed = self._refine_candidate_windows(
+                    proxy.proxy_path, proxy.audio_path, proxy.mapper, metadata.duration,
+                    proposals, rack_reference, signature=f"{analysis_signature}:score-recall",
+                    resume=resume, existing_dense=dense_features,
+                )
+                self._annotate_scenes(observed, scenes)
+                self._apply_match_context(observed, rack_reference)
+                observed = ContactVisibilityDetector(self.config).revalidate(source, observed, proposed)
+                observed = self.strike_det.score_frames(observed)
+                proposed = self.strike_det.refine_boundaries(proposed, observed)
+                proposed = self._recover_scoring_depth(source, proposals, proposed, observed)
+                features = self._merge_feature_layers(features, observed)
+                recovered = self._screen_scoring_contacts(
+                    source, candidates, proposed, features, rack_reference, preparation_intervals
+                )
+                resolved = {c.evidence.get('score_update_time') for c in recovered}
+                self._detection_diagnostics['unresolved_scoring_gaps'] = [
+                    gap for gap in review_ranges if gap['score_update_time'] not in resolved]
+                # Recanonicalizing independently decoded scene IDs can change
+                # the nearest context row. A recovery window must not revive
+                # old candidates already rejected at segmentation.
+                candidates = self._deduplicate_candidates(
+                    [c for c in candidates if c.timestamp in accepted_contact_times]+recovered
+                )
+                self._record_detection_stage('score_assisted_recall', candidates, extra={
+                    'scoring_gaps_checked':len(proposals), 'visually_confirmed':len(recovered),
+                })
+
+        candidates = self._recover_frame_openings(
+            candidates, features, rack_reference, metadata.duration, readings=readings
+        )
         report(0.92, JobStatus.SEGMENTING.value, "Building shot segments")
         shots = self.segmenter.build(candidates, features, metadata.duration, mode)
         tail_detector = VisualTailDetector(self.config)
@@ -353,6 +461,12 @@ class Analyzer:
             shots = self.segmenter.build(candidates, features, metadata.duration, mode)
         shots = self._preserve_user_edits(shots, job_id)
         shots = self._score_importance(shots, features)
+        if review_ranges:
+            # A visually recovered candidate can still fail the final clip
+            # checks. Only a retained shot resolves the scoring detail.
+            retained_updates = {s.evidence.get('score_update_time') for s in shots}
+            self._detection_diagnostics['unresolved_scoring_gaps'] = [
+                gap for gap in review_ranges if gap['score_update_time'] not in retained_updates]
         self._record_detection_stage("segmentation", candidates, extra={
             "shot_records": len(shots), "included_shots": sum(s.included for s in shots),
         })
@@ -395,7 +509,7 @@ class Analyzer:
                 )
             )
 
-        # Store compact features (drop huge arrays — already lightweight)
+        # Store compact features (drop huge arrays â€” already lightweight)
         result = AnalysisResult(
             job_id=job_id,
             source_path=str(source),
@@ -420,6 +534,74 @@ class Analyzer:
 
         report(1.0, JobStatus.READY_FOR_REVIEW.value, f"Detected {len(shots)} shots")
         return result
+
+    def _recover_frame_openings(self, candidates, features, reference, duration, *, readings=()):
+        """Retain native cross-camera break-offs even when they score no points."""
+        frame_readings = {round(r.t, 6): r for r in readings}
+        for frame in reference:
+            if frame.scoreboard_reading and frame.match_context_valid and not frame.broadcast_replay:
+                reading = ScoreReading(**frame.scoreboard_reading)
+                frame_readings.setdefault(round(reading.t, 6), reading)
+        recovered = []
+        for interval in frame_ranges(list(frame_readings.values()), duration):
+            racks = [f.t for f in reference if interval.start <= f.t < interval.opening_end
+                     and f.rack_observation_valid and f.red_rack_intact
+                     and f.match_context_valid and not f.broadcast_replay and not f.table_handling]
+            groups = []
+            for t in racks:
+                if groups and t-groups[-1][-1] <= .8:
+                    groups[-1].append(t)
+                else:
+                    groups.append([t])
+            for group in groups:
+                if len(group) < 2 or any(group[0]-1 <= c.timestamp <= group[-1]+1 for c in candidates):
+                    continue
+                contact = rack_cut_contact(features, group[0])
+                if contact is not None:
+                    recovered.append(contact)
+                    break
+        if recovered:
+            combined = self.replay_det.mark_candidates(candidates+recovered, features)
+            candidates = self._deduplicate_candidates([c for c in combined
+                if c not in recovered or not c.possible_replay])
+        return candidates
+
+    def _recover_scoring_depth(self, source, hints, proposed, observed):
+        """Check scored gaps for a short collision, depth or measured red departure."""
+        recovered = list(proposed)
+        for hint in hints:
+            update = hint.evidence.get('score_update_time')
+            if any(self.segmenter._candidate_supported(c)
+                   and c.evidence.get('score_update_time') == update for c in proposed):
+                continue
+            contact = scoring_collision_contact(hint, observed)
+            if contact is None:
+                contact = scoring_white_contact(source, hint, observed, self.config)
+            if contact is None:
+                contact = scoring_depth_contact(source, hint, observed, self.config)
+            if contact is not None:
+                recovered.append(contact)
+        return self._deduplicate_candidates(recovered)
+
+    def _screen_scoring_contacts(self, source, existing, proposed, features,
+                                 rack_reference, preparation_intervals):
+        recovered = self._screen_new_contacts(
+            source, existing, proposed, features, rack_reference, preparation_intervals
+        )
+        for candidate in recovered:
+            candidate.evidence['score_assisted_recovered'] = 1.
+        return recovered
+
+    def _screen_new_contacts(self, source, existing, proposed, features,
+                             rack_reference, preparation_intervals):
+        recovered = [c for c in proposed if self.segmenter._candidate_supported(c)
+                     and not any(lo <= c.timestamp <= hi for lo, hi in preparation_intervals)
+                     and self._rack_candidate_supported(c, rack_reference)]
+        # Replay pairing owns annotations on the whole feature list. Passing
+        # only new contacts erases earlier paired wipes and extends old clips.
+        self.replay_det.mark_candidates(existing+recovered, features)
+        promotions = PromotionDetector().detect(source, recovered, features)
+        return [c for c in recovered if not c.possible_replay and c.timestamp not in promotions]
 
     def _record_visual_tail_boundaries(
         self, candidates, shots, entries, duration: float, source_fps: float,
@@ -734,21 +916,37 @@ class Analyzer:
         collect_scene_observations: bool = False,
         checkpoint_stage: str = "features",
         stop_when: Optional[Callable[[list[FrameFeatures]], bool]] = None,
+        checkpoint_signature: str | None = None,
+        resume: bool = True,
     ) -> tuple[list[FrameFeatures], list[SceneObservation], list[float]]:
         sample_fps = float(sample_fps or self.config.get("analysis.sample_fps", 10.0))
+        proxy_path = Path(proxy_path)
         start_time = max(0.0, float(start_time))
         requested_start = start_time
         end_time = duration if end_time is None else min(duration, float(end_time))
         # Sound is preserved in preview/export, but never analysed for strikes.
 
-        cap = open_capture(
-            proxy_path,
-            prefer_hwaccel=bool(self.config.get("analysis.hwaccel_decode", True)),
-        )
-        if not cap.isOpened():
-            raise RuntimeError(f"Cannot open proxy video: {proxy_path}")
-
-        proxy_fps = cap.get(cv2.CAP_PROP_FPS) or float(self.config.get("proxy.target_fps", 15.0))
+        # Native windows need only the proxy's geometry/cadence. Reopening its
+        # decoder thousands of times costs time without contributing an image.
+        prefer_hwaccel = bool(self.config.get("analysis.hwaccel_decode", True))
+        try:
+            stat = proxy_path.stat()
+            info_key = (str(proxy_path.resolve()), stat.st_size, stat.st_mtime_ns, prefer_hwaccel)
+        except OSError:
+            info_key = None
+        info = self._proxy_capture_info.get(info_key) if info_key is not None else None
+        cap = None
+        if info is None:
+            cap = open_capture(proxy_path, prefer_hwaccel=prefer_hwaccel)
+            if not cap.isOpened():
+                cap.release()
+                raise RuntimeError(f"Cannot open proxy video: {proxy_path}")
+            info = (cap.get(cv2.CAP_PROP_FPS), int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)),
+                    int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
+            if info_key is not None:
+                self._proxy_capture_info.clear()  # one proxy per analyzer, bounded across replacements
+                self._proxy_capture_info[info_key] = info
+        proxy_fps = info[0] or float(self.config.get("proxy.target_fps", 15.0))
         resize_to = None
         to_source = mapper.to_source
         to_decode = mapper.to_proxy
@@ -759,8 +957,9 @@ class Analyzer:
             # Confirmation must see the original images, including tiny white
             # arcs lost to proxy compression. Keep proxy geometry so camera-local
             # coordinates and lower-rate travel observations remain compatible.
-            resize_to = (int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
-            cap.release()
+            resize_to = info[1:]
+            if cap is not None:
+                cap.release()
             cap = open_capture(self._native_source,
                                prefer_hwaccel=bool(self.config.get("analysis.hwaccel_decode", True)))
             if not cap.isOpened():
@@ -773,6 +972,11 @@ class Analyzer:
             # A canonical warmup prevents seek-local Hough/track state from
             # changing the same contact when proposal windows begin differently.
             start_time = max(0., float(np.floor(requested_start-1.)))
+        elif cap is None:
+            cap = open_capture(proxy_path, prefer_hwaccel=prefer_hwaccel)
+            if not cap.isOpened():
+                cap.release()
+                raise RuntimeError(f"Cannot open proxy video: {proxy_path}")
         # Timestamp-based sampling avoids the old ``round(proxy_fps / fps)``
         # drift (15fps/10fps silently became 7.5fps).  The dense refinement pass
         # below can then use the native presentation timestamps.
@@ -783,6 +987,8 @@ class Analyzer:
         scene_stream = (
             self.scene_det.start_stream() if collect_scene_observations else None
         )
+        score_reader = (ScoreboardReader() if collect_scene_observations and sample_fps <= 3
+                        and self.config.get('analysis.scoreboard_recall', True) else None)
         prev_gray: Optional[np.ndarray] = None
         prev_hist: Optional[np.ndarray] = None
         prev_image: Optional[np.ndarray] = None
@@ -865,6 +1071,133 @@ class Analyzer:
         self.tracker = BallTracker()
         self._last_cue_tip = None
 
+        # Save streaming state inside a window as well as the completed-window
+        # cache: native confirmation can take minutes on a phone.
+        snapshot_path = self.job_dir / ("coarse_partial.npz" if collect_scene_observations else "native_partial.npz")
+        snapshot_enabled = bool(checkpoint_signature)
+        if checkpoint_signature and not collect_scene_observations:
+            checkpoint_signature = hashlib.sha256(json.dumps([
+                checkpoint_signature, requested_start, end_time, sample_fps,
+            ]).encode()).hexdigest()
+        initial_idx = idx
+        completed_snapshot = False
+        next_sample_t = start_time
+        saved_at = time.monotonic()
+        checkpoint_every = max(1, int(self.config.get("analysis.checkpoint_every_samples", 120)))
+        checkpoint_seconds = max(1., float(self.config.get("analysis.checkpoint_seconds", 60)))
+        state_names = (
+            "prev_gray", "prev_hist", "prev_image", "prev_sample_t", "camera_scene_id",
+            "geometry", "current_view", "current_view_extra", "last_context_t", "context",
+            "active_foreign", "last_flow_t", "last_table_t", "table_obs", "kept", "next_sample_t",
+        )
+        if snapshot_enabled and resume and snapshot_path.exists():
+            try:
+                snapshot = load_snapshot(snapshot_path)
+                if (snapshot["version"] == 1 and snapshot["signature"] == checkpoint_signature
+                        and snapshot["duration"] == duration and snapshot["sample_fps"] == sample_fps):
+                    restored_features = [FrameFeatures.model_validate(item) for item in snapshot["features"]]
+                    state = snapshot["state"]
+                    if not set(state_names).issubset(state):
+                        raise ValueError("Missing detector state in partial checkpoint")
+                    required = {"table_masks", "motion", "object_diameter", "tracker", "last_cue_tip",
+                                "interaction", "rack_gate", "broadcast", "target_returns", "scene_stream"}
+                    if not required.issubset(snapshot):
+                        raise ValueError("Missing runtime state in partial checkpoint")
+                    next_idx = int(snapshot["next_idx"])
+                    if (not restored_features or next_idx <= 0
+                            or state["kept"] != len(restored_features)
+                            or not 0 <= restored_features[-1].t < duration):
+                        raise ValueError("Invalid partial checkpoint coverage")
+                    seeked = (cap.resume_after(restored_features[-1].t, next_idx)
+                              if resize_to is not None and hasattr(cap, "resume_after")
+                              else cap.set(cv2.CAP_PROP_POS_FRAMES, next_idx))
+                    if not seeked:
+                        raise RuntimeError("Decoder cannot seek to the saved checkpoint")
+                    if abs(cap.get(cv2.CAP_PROP_POS_FRAMES) - next_idx) > .5:
+                        raise RuntimeError("Decoder did not reach the saved checkpoint")
+                    features = restored_features
+                    idx = next_idx
+                    prev_gray, prev_hist, prev_image = state["prev_gray"], state["prev_hist"], state["prev_image"]
+                    prev_sample_t, camera_scene_id = state["prev_sample_t"], state["camera_scene_id"]
+                    geometry, current_view = state["geometry"], state["current_view"]
+                    current_view_extra = state["current_view_extra"]
+                    last_context_t, context, active_foreign = state["last_context_t"], state["context"], state["active_foreign"]
+                    last_flow_t, last_table_t, table_obs = state["last_flow_t"], state["last_table_t"], state["table_obs"]
+                    kept, next_sample_t = state["kept"], state["next_sample_t"]
+                    self.table._mask_history = snapshot["table_masks"]
+                    self.motion._ema_score, self.motion._last_sample = snapshot["motion"]
+                    self.objects._diameter_ema = snapshot["object_diameter"]
+                    self.tracker.__dict__.update(snapshot["tracker"])
+                    self._last_cue_tip = snapshot["last_cue_tip"]
+                    interaction.__dict__.update(snapshot["interaction"])
+                    if rack_gate is not None:
+                        rack_gate.__dict__.update(snapshot["rack_gate"])
+                    self.broadcast_context.__dict__.update(snapshot["broadcast"])
+                    self._confirmed_target_returns = snapshot["target_returns"]
+                    if scene_stream is not None:
+                        scene_stream.__dict__.update(snapshot["scene_stream"])
+                    completed_snapshot = snapshot.get("complete", False)
+                    logger.info("Restored %s checkpoint at frame %d (%.3fs, %d samples)",
+                                checkpoint_stage, next_idx, features[-1].t, kept)
+                    if progress:
+                        progress(features[-1].t / duration,
+                                 f"Continuing from saved checkpoint at {features[-1].t:.1f}s")
+            except (OSError, ValueError, KeyError, TypeError, EOFError, BadZipFile) as exc:
+                logger.warning("Ignoring invalid partial checkpoint: %s", exc)
+                # A malformed state must not combine a restored prefix with a
+                # fresh decoder starting at zero.
+                features, idx, kept = [], initial_idx, 0
+                prev_gray = prev_hist = prev_image = prev_sample_t = None
+                camera_scene_id, next_sample_t = 0, start_time
+                geometry, current_view, current_view_extra = ViewGeometry(), CameraViewType.OTHER, {}
+                last_context_t = context = last_flow_t = last_table_t = table_obs = None
+                active_foreign = False
+                interaction = TableInteractionDetector()
+                if rack_gate is not None:
+                    rack_gate = RackIdleGate()
+                scene_stream = self.scene_det.start_stream() if collect_scene_observations else None
+                self.table.reset()
+                self.motion.reset()
+                self.objects.reset()
+                self.tracker = BallTracker()
+                self._last_cue_tip = None
+                self.broadcast_context.reset_observations(preserve_target=False)
+                self._confirmed_target_returns = []
+                cap.set(cv2.CAP_PROP_POS_FRAMES, initial_idx)
+
+        def persist_snapshot(frame_idx: int, state: dict, *, complete: bool = False) -> None:
+            nonlocal saved_at
+            if not snapshot_enabled:
+                return
+            save_snapshot(snapshot_path, {
+                "version": 1, "signature": checkpoint_signature, "duration": duration,
+                "sample_fps": sample_fps, "next_idx": frame_idx + 1, "complete": complete,
+                "state": {key: state[key] for key in state_names},
+                "features": [self._cache_feature(item) for item in features],
+                "table_masks": self.table._mask_history,
+                "motion": (self.motion._ema_score, self.motion._last_sample),
+                "object_diameter": self.objects._diameter_ema,
+                "tracker": vars(self.tracker), "last_cue_tip": self._last_cue_tip,
+                "interaction": vars(interaction),
+                "rack_gate": vars(rack_gate) if rack_gate is not None else {},
+                "broadcast": vars(self.broadcast_context),
+                "target_returns": self._confirmed_target_returns,
+                "scene_stream": ({key: value for key, value in vars(scene_stream).items() if key != "detector"}
+                                 if scene_stream is not None else {}),
+            })
+            self._write_checkpoint({
+                "stage": checkpoint_stage, "signature": checkpoint_signature,
+                "source_time": features[-1].t, "duration": duration,
+                "frame_idx": frame_idx, "features": len(features),
+            })
+            saved_at = time.monotonic()
+
+        if completed_snapshot:
+            cap.release()
+            observations = scene_stream.observations if scene_stream is not None else []
+            self._apply_match_context(features, self._coarse_context_reference)
+            return [f for f in features if f.t >= requested_start-1e-6], observations, []
+
         # Decode runs on a background thread (see utils.video) so FFmpeg/NVDEC
         # frame decode overlaps the OpenCL/CPU feature extraction below.
         # Unsampled proxy frames are ``grab``-advanced without BGR retrieval.
@@ -877,9 +1210,14 @@ class Analyzer:
             sample_period=sample_period,
             start_idx=idx,
             prefetch=int(self.config.get("analysis.decode_prefetch_frames", 8)),
+            next_sample_time=next_sample_t,
+            presentation_timestamps=resize_to is not None,
         )
         try:
             for idx, t, frame in frames:
+                frame_classification = None
+                while next_sample_t <= t + 1e-9:
+                    next_sample_t += sample_period
                 if resize_to is not None and frame.shape[1::-1] != resize_to:
                     frame = cv2.resize(frame, resize_to, interpolation=cv2.INTER_AREA)
                 gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
@@ -925,10 +1263,14 @@ class Analyzer:
                         table_full_view=False,
                     ))
                     if scene_stream is not None and kept % scene_step == 0:
-                        scene_stream.observe(frame, t, histogram=hist)
+                        scene_stream.observe(frame, t, histogram=hist, thumbnail=cut_image)
                     prev_gray = None
                     prev_hist = hist
                     kept += 1
+                    check_pause()
+                    if snapshot_enabled and (kept == 1 or kept % checkpoint_every == 0
+                                             or time.monotonic() - saved_at >= checkpoint_seconds):
+                        persist_snapshot(idx, locals())
                     if progress and kept % 20 == 0:
                         progress(min(0.99, (t - start_time) / max(end_time - start_time, 1e-6)),
                                  "Skipping stationary racked-table wait")
@@ -966,7 +1308,8 @@ class Analyzer:
                         prev_sample_t = None
                         last_flow_t = None
                     geometry = view_geometry(table_obs, frame.shape)
-                    current_view, _, current_view_extra = self.scene_det.classifier.classify(frame)
+                    frame_classification = self.scene_det.classifier.classify(frame)
+                    current_view, _, current_view_extra = frame_classification
                     if geometry.full_table:
                         current_view = CameraViewType.MAIN_TABLE
                     last_table_t = t
@@ -1077,12 +1420,15 @@ class Analyzer:
                     and (residual is None or residual.observation_valid)
                 )
 
+                score_reading = score_reader.read(frame, t) if score_reader and context_valid else None
                 feat = FrameFeatures(
                     t=t,
                     observation_fps=sample_fps,
                     camera_scene_id=camera_scene_id,
                     view_classified=True,
                     table_full_view=geometry.full_table,
+                    source_frame_index=idx if resize_to is not None else None,
+                    scoreboard_reading=asdict(score_reading) if score_reading else None,
                     table_handling=handling,
                     handling_score=handling_score,
                     match_context_valid=context_valid,
@@ -1124,6 +1470,8 @@ class Analyzer:
                     cue_ball_observations=cue.hits if cue is not None and cue.visible else 0,
                     object_ball_launch_count=(self.tracker.object_ball_launch_count(t)
                                               if dense_pass and diameter >= 50 else 0),
+                    scoring_object_launch_count=(self.tracker.object_ball_launch_count(t, measured_spheres_only=True)
+                                                 if dense_pass and diameter >= 50 else 0),
                     cue_tip_visible=bool(cue_geometry["visible"]),
                     cue_tip_distance_to_ball=float(cue_geometry["distance"]),
                     cue_approach_speed=float(cue_geometry["approach_speed"]),
@@ -1150,9 +1498,14 @@ class Analyzer:
                 features.append(feat)
 
                 if scene_stream is not None and kept % scene_step == 0:
-                    scene_stream.observe(frame, t, histogram=hist)
+                    scene_stream.observe(frame, t, histogram=hist, thumbnail=cut_image,
+                                         classification=frame_classification)
 
                 kept += 1
+                check_pause()
+                if snapshot_enabled and (kept == 1 or kept % checkpoint_every == 0
+                                         or time.monotonic() - saved_at >= checkpoint_seconds):
+                    persist_snapshot(idx, locals())
                 if (
                     stop_when is not None
                     and kept % max(1, int(round(sample_fps * 0.5))) == 0
@@ -1168,7 +1521,7 @@ class Analyzer:
                     )
 
                 # Checkpoint periodically for long videos
-                if kept % 500 == 0:
+                if not snapshot_enabled and kept % 500 == 0:
                     self._write_checkpoint(
                         {
                             "stage": checkpoint_stage,
@@ -1178,6 +1531,12 @@ class Analyzer:
                         }
                     )
 
+            if snapshot_enabled and features:
+                persist_snapshot(idx, locals(), complete=True)
+        except WorkPaused:
+            if snapshot_enabled and features:
+                persist_snapshot(idx, locals())
+            raise
         finally:
             frames.close()
             cap.release()
@@ -1186,6 +1545,15 @@ class Analyzer:
         observations = scene_stream.observations if scene_stream is not None else []
         self._apply_match_context(features, self._coarse_context_reference)
         return [f for f in features if f.t >= requested_start-1e-6], observations, []
+
+    def _scan_is_complete(self, features: list[FrameFeatures], duration: float) -> bool:
+        if duration <= 0 or not features:
+            return False
+        period = 1 / max(float(self.config.get("analysis.sample_fps", 2)), .01)
+        tolerance = max(1., 2 * period)
+        times = sorted(f.t for f in features if np.isfinite(f.t))
+        return bool(times and times[0] <= tolerance and times[-1] >= duration - tolerance
+                    and all(after - before <= tolerance + 1e-6 for before, after in zip(times, times[1:])))
 
     @staticmethod
     def _apply_match_context(features: list[FrameFeatures], reference: list[FrameFeatures],
@@ -1225,8 +1593,10 @@ class Analyzer:
     @staticmethod
     def _table_view_changed(before: TableObservation | None, after: TableObservation) -> bool:
         """Detect a major view-local cloth change missed by image histograms."""
+        # Low-angle views are usable above .25. Requiring .5 here carried a
+        # foreground close-up's ball scale through dissolves into wide low views.
         if (before is None or before.contour is None or after.contour is None
-                or before.confidence < .5 or after.confidence < .5
+                or before.confidence < .25 or after.confidence < .25
                 or before.bbox is None or after.bbox is None):
             return False
         ax, ay, aw, ah = before.bbox
@@ -1472,6 +1842,8 @@ class Analyzer:
                         end_time=end,
                         collect_scene_observations=False,
                         checkpoint_stage="dense_refinement",
+                        checkpoint_signature=f"{signature}:dense:{range_idx}" if signature else None,
+                        resume=resume,
                     )
                     if signature:
                         self._save_dense_window(
@@ -1483,6 +1855,8 @@ class Analyzer:
                         f"Resumed window {range_idx + 1}/{total_ranges}",
                     )
                 dense.extend(part)
+            except RecoverySaveError:
+                raise
             except Exception as exc:  # pragma: no cover - codec-specific fallback
                 logger.warning(
                     "Dense refinement failed for %.3f-%.3f: %s",
@@ -1564,10 +1938,15 @@ class Analyzer:
             known[lo:hi] = merged
             known_times[lo:hi] = [feature.t for feature in merged]
 
-        def settled(part: list[FrameFeatures], candidate: StrikeCandidate) -> bool:
+        def with_history(part, history):
+            if not part:
+                return list(history or [])
+            return [f for f in history or [] if f.t < part[0].t-1e-6]+part
+
+        def settled(part: list[FrameFeatures], candidate: StrikeCandidate, history=None) -> bool:
             if not part or part[-1].t < candidate.timestamp + stop_detector.min_travel_s + stop_detector.confirm_s:
                 return False
-            stop = stop_detector.detect_stop(candidate, part, duration)
+            stop = stop_detector.detect_stop(candidate, with_history(part, history), duration)
             bounded = stop.confirmed or stop.reason == "unconfirmed_ball_handling_boundary"
             return bounded and part[-1].t + 1e-6 >= stop.stop_confirmation_timestamp + tail
 
@@ -1580,7 +1959,7 @@ class Analyzer:
                         and all(b.t-a.t <= max_gap for a, b in zip(part, part[1:]))
                         and all(f.observation_fps <= 0 or f.observation_fps+1e-3 >= fps for f in part))
 
-        def observe(start: float, end: float, fps: float, candidate: StrikeCandidate | None = None, priority: int = 0) -> list[FrameFeatures]:
+        def observe(start: float, end: float, fps: float, candidate: StrikeCandidate | None = None, priority: int = 0, history=None) -> list[FrameFeatures]:
             nonlocal window_index
             start, end = max(0.0, start), min(duration, end)
             index = window_index
@@ -1592,8 +1971,8 @@ class Analyzer:
             # A previously observed stop may cover less than the planned safety
             # horizon. Reuse it only when the entire required interval is dense.
             required_end = end
-            if candidate is not None and settled(covered, candidate):
-                stop = stop_detector.detect_stop(candidate, covered, duration)
+            if candidate is not None and settled(covered, candidate, history):
+                stop = stop_detector.detect_stop(candidate, with_history(covered, history), duration)
                 required_end = min(end, stop.stop_confirmation_timestamp + tail)
                 covered = covered[:bisect_right([feature.t for feature in covered], required_end + 2.0 / fps)]
             # Timestamp sampling from a faster proxy alternates adjacent and
@@ -1624,7 +2003,9 @@ class Analyzer:
                         proxy_path, audio_path, mapper, duration,
                         sample_fps=fps, start_time=start, end_time=end,
                         collect_scene_observations=False, checkpoint_stage="adaptive_refinement",
-                        stop_when=(lambda features: settled(features, candidate)) if candidate is not None else None,
+                        stop_when=(lambda features: settled(features, candidate, history)) if candidate is not None else None,
+                        checkpoint_signature=f"{signature}:adaptive:{index}" if signature else None,
+                        resume=resume,
                     )
                 if signature:
                     self._save_dense_window(signature, index, start, end, part)
@@ -1661,6 +2042,16 @@ class Analyzer:
                     candidate.timestamp = launch.timestamp
                     candidate.confidence = launch.confidence
                     candidate.evidence.update(launch.evidence)
+                    verified = True
+            if not verified:
+                object_contact = scoring_object_contact(candidate, contact)
+                if object_contact is not None:
+                    candidate.timestamp = object_contact.timestamp
+                    candidate.confidence = object_contact.confidence
+                    candidate.uncertainty_start = object_contact.uncertainty_start
+                    candidate.uncertainty_end = object_contact.uncertainty_end
+                    candidate.camera_view = object_contact.camera_view
+                    candidate.evidence.update(object_contact.evidence)
                     verified = True
             if verified and not self._rack_candidate_supported(candidate, rack_features or []):
                 verified = False
@@ -1704,8 +2095,9 @@ class Analyzer:
                     stop_features = observe(
                         max(start, stop.physical_stop_timestamp - stop_warmup),
                         candidate.timestamp + horizon, native_fps, candidate, priority=3,
+                        history=contact,
                     )
-                    refined_stop = stop_detector.detect_stop(candidate, stop_features, duration)
+                    refined_stop = stop_detector.detect_stop(candidate, with_history(stop_features, contact), duration)
                     if refined_stop.confirmed:
                         # Preserve the dedicated boundary observation. A later
                         # rejected proposal starts a different tracker and must
@@ -1885,10 +2277,13 @@ class Analyzer:
             # strike candidates and therefore must not discard expensive caches.
             "config": {key: self.config.get(key) for key in analysis_keys},
         }
-        # Thread count changes scheduling only. Preserve extracted observations
+        # Worker count/backend change scheduling only. Preserve extracted observations
         # when the user selects serial or parallel native refinement.
         payload["config"]["analysis"] = dict(payload["config"].get("analysis") or {})
         payload["config"]["analysis"].pop("native_contact_workers", None)
+        payload["config"]["analysis"].pop("native_contact_backend", None)
+        payload["config"]["analysis"].pop("checkpoint_every_samples", None)
+        payload["config"]["analysis"].pop("checkpoint_seconds", None)
         encoded = json.dumps(
             payload, sort_keys=True, separators=(",", ":"), default=str
         ).encode("utf-8")
@@ -1898,7 +2293,7 @@ class Analyzer:
         """Final clips also depend on segmentation settings, unlike features."""
         payload = {
             "analysis": self._analysis_signature(source),
-            "result_policy_version": 59,
+            "result_policy_version": 71,
             "visual_tail": self.config.get("visual_tail", {}),
             "segmentation": {
                 key: self.config.get(key) for key in ("modes", "confidence", "importance")
@@ -1963,11 +2358,7 @@ class Analyzer:
     @staticmethod
     def _write_json_atomic(path: Path, payload: dict) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_suffix(path.suffix + ".tmp")
-        temporary.write_text(
-            json.dumps(payload, separators=(",", ":")), encoding="utf-8"
-        )
-        temporary.replace(path)
+        atomic_text(path, json.dumps(payload, separators=(",", ":")))
 
     def _coarse_cache_path(self) -> Path:
         return self.job_dir / "coarse_checkpoint.json"
@@ -2009,6 +2400,7 @@ class Analyzer:
                     "candidates": len(candidates),
                 }
             )
+            (self.job_dir / "coarse_partial.npz").unlink(missing_ok=True)
         except OSError as exc:  # analysis can continue without a cache
             logger.warning("Could not save coarse checkpoint: %s", exc)
 
@@ -2338,12 +2730,18 @@ class Analyzer:
     def _save_result(self, result: AnalysisResult) -> None:
         path = self.job_dir / "analysis.json"
         # Full analysis (includes per-frame features for resume / resegment)
-        path.write_text(result.model_dump_json(), encoding="utf-8")
+        atomic_text(path, result.model_dump_json())
+        self._save_timeline(result)
+        logger.info("Saved analysis to %s (%d shots)", path, len(result.shots))
+
+    def _save_timeline(self, result: AnalysisResult) -> None:
         # Slim timeline for the review UI (no dense feature vectors)
         slim = {
             "job_id": result.job_id,
             "source_path": result.source_path,
             "mode": result.mode.value,
+            "selection": result.selection.value,
+            "pot_selection_summary": result.pot_selection_summary,
             "original_duration": result.original_duration,
             "edited_duration": result.edited_duration,
             "pause_removed_seconds": result.pause_removed_seconds,
@@ -2355,16 +2753,11 @@ class Analyzer:
             "analysis_version": result.analysis_version,
             "analysis_signature": result.analysis_signature,
         }
-        (self.job_dir / "timeline.json").write_text(
-            json.dumps(slim, indent=2), encoding="utf-8"
-        )
-        logger.info("Saved analysis to %s (%d shots)", path, len(result.shots))
+        atomic_text(self.job_dir / "timeline.json", json.dumps(slim, indent=2))
 
     def _write_checkpoint(self, data: dict) -> None:
         data["updated_at"] = time.time()
-        (self.job_dir / "checkpoint.json").write_text(
-            json.dumps(data), encoding="utf-8"
-        )
+        atomic_text(self.job_dir / "checkpoint.json", json.dumps(data))
 
 
     def _preserve_user_edits(
@@ -2458,8 +2851,12 @@ class _NativeContactPrefetch:
         self.context_guard = copy.deepcopy(parent.broadcast_context)
         self.reference = [(f.t, f.match_context_valid) for f in parent._coarse_context_reference]
         self.times = [t for t, _ in self.reference]
-        requested = max(1, int(parent.config.get("analysis.native_contact_workers", 2)))
-        self.workers = min(requested, 2, max(1, (os.cpu_count() or 1)//2))
+        self.backend = parent.config.get("analysis.native_contact_backend", "process")
+        if self.backend not in {"process", "thread"}:
+            raise ValueError("analysis.native_contact_backend must be process or thread")
+        self.workers = contact_worker_count(parent.config.get("analysis.native_contact_workers", "auto"),
+                                           self.backend)
+        self.disabled = False
         fps = min(float(parent.config.get("analysis.refine_fps", 30)), mapper.source_fps or 30,
                   float(parent.config.get("proxy.target_fps", 30)))
         self.plans = [(max(0., start), min(duration, end), fps)
@@ -2467,6 +2864,7 @@ class _NativeContactPrefetch:
         self.pool = None
         self.pending = {}
         self.discarded = set()
+        self.local = threading.local()
 
     def __enter__(self):
         return self
@@ -2478,13 +2876,20 @@ class _NativeContactPrefetch:
             self.pool.shutdown(wait=True, cancel_futures=True)
         self.pending.clear()
 
+    def _decode_start(self, key):
+        start = key[0]
+        if (self.parent._native_source is not None
+                and self.parent.config.get("analysis.native_source_contacts", True)):
+            return max(0., float(np.floor(start-1.)))
+        return start
+
     def _context(self, key):
         start, end, _ = key
-        lo, hi = bisect_left(self.times, start-.76), bisect_right(self.times, end)
+        lo, hi = bisect_left(self.times, self._decode_start(key)-.76), bisect_right(self.times, end)
         return self.reference[lo:hi]
 
     def eligible(self, key):
-        if self.workers < 2:
+        if self.disabled or self.workers < 2:
             return False
         # An unrecognised overlay can be checked independently while its
         # context remains unknown. A newly learned target changes the parent
@@ -2492,6 +2897,7 @@ class _NativeContactPrefetch:
         if not self.target and self.parent.broadcast_context.target_ready:
             return False
         start, end, _ = key
+        start = self._decode_start(key)
         rows = self._context(key)
         if (end <= start or len(rows) < 2 or rows[0][0] > start+1e-6
                 or start-rows[0][0] > .76
@@ -2502,24 +2908,31 @@ class _NativeContactPrefetch:
                        for lo, hi in self.parent._confirmed_target_returns)
 
     def _run(self, key):
-        start, end, fps = key
-        worker = Analyzer(Config(self.config_data),
-                          self.parent.job_dir/"contact_workers"/str(threading.get_ident()))
+        worker = getattr(self.local, "analyzer", None)
+        if worker is None:
+            worker = Analyzer(Config(self.config_data),
+                              self.parent.job_dir/"contact_workers"/str(threading.get_ident()))
+            self.local.analyzer = worker
         worker._native_source = self.parent._native_source
-        worker.broadcast_context = copy.deepcopy(self.context_guard)
-        worker._coarse_context_reference = [FrameFeatures(t=t, match_context_valid=valid)
-                                            for t, valid in self._context(key)]
-        features, _, _ = worker._extract_features(
-            self.proxy, self.audio, self.mapper, self.duration, sample_fps=fps,
-            start_time=start, end_time=end, collect_scene_observations=False,
-            checkpoint_stage="contact_prefetch",
-        )
-        if (worker._confirmed_target_returns
-                or not self.target and worker.broadcast_context.target_ready):
-            # A newly discovered context correction must be applied in parent
-            # order. Repeat this uncommon window synchronously to preserve it.
-            return None
-        return features
+        return extract_contact(worker, (self.proxy, self.audio, self.mapper, self.duration),
+                               key, self.context_guard, self._context(key), bool(self.target))
+
+    def _refresh_learned_context(self):
+        # Learning the overlay used to disable prefetch for the rest of a long
+        # match. Drain speculative unknown-context work, then take the exact
+        # newly learned parent guard for subsequent independent windows.
+        if self.target or not self.parent.broadcast_context.target_ready:
+            return
+        for future in self.pending.values():
+            if not future.cancel():
+                try:
+                    future.result()
+                except Exception:
+                    pass  # obsolete context; subsequent requests retain normal retry behavior
+        self.pending.clear()
+        self.discarded.clear()
+        self.target = self.parent.broadcast_context.export_target()
+        self.context_guard = copy.deepcopy(self.parent.broadcast_context)
 
     def _reap(self):
         for key in list(self.discarded):
@@ -2534,33 +2947,57 @@ class _NativeContactPrefetch:
             if future.cancel() or future.done():
                 self.pending.pop(key, None)
             else:
-                # A running result remains counted against the two-job limit
+                # A running result remains counted against the worker limit
                 # until it finishes, even when parent coverage supersedes it.
                 self.discarded.add(key)
         self._reap()
 
+    def _submit(self, key):
+        if self.backend == "process":
+            return self.pool.submit(extract_contact_process, key, self.context_guard,
+                                    self._context(key), bool(self.target))
+        return self.pool.submit(copy_context().run, self._run, key)
+
+    def _start_pool(self):
+        if self.backend == "thread":
+            self.pool = ThreadPoolExecutor(max_workers=self.workers, thread_name_prefix="snooker-contact")
+        else:
+            control = current_control.get()
+            self.pool = ProcessPoolExecutor(
+                max_workers=self.workers, mp_context=multiprocessing.get_context("spawn"),
+                initializer=init_contact_process,
+                initargs=(self.config_data, self.parent.job_dir/"contact_workers",
+                          self.parent._native_source, self.proxy, self.audio, self.mapper, self.duration,
+                          control.path.parent if control is not None else None),
+            )
+        logger.info("Native contact extraction: %s workers=%d (unchanged source cadence)",
+                    self.backend, self.workers)
+
     def pull(self, number, key, needed):
+        self._refresh_learned_context()
         self._reap()
         if not self.eligible(key):
             return None
-        if self.pool is None:
-            self.pool = ThreadPoolExecutor(max_workers=self.workers, thread_name_prefix="snooker-contact")
-        if key not in self.pending:
-            if len(self.pending) >= self.workers:
-                return None
-            self.pending[key] = self.pool.submit(self._run, key)
-        # Only one following proposal is considered. The current cache has
-        # already been checked by observe(); complete known coverage also
-        # prevents speculative extraction of the following request.
-        for following in self.plans[number+1:number+self.workers]:
-            if len(self.pending) >= self.workers:
-                break
-            if following not in self.pending and self.eligible(following) and needed(following):
-                self.pending[following] = self.pool.submit(self._run, following)
-        future = self.pending[key]
         try:
-            return future.result()
+            if self.pool is None:
+                self._start_pool()
+            if key not in self.pending:
+                if len(self.pending) >= self.workers:
+                    return None
+                self.pending[key] = self._submit(key)
+            # Bounded lookahead only; existing coverage/cache/context gates still
+            # determine which windows can run independently of the parent.
+            for following in self.plans[number+1:number+self.workers]:
+                if len(self.pending) >= self.workers:
+                    break
+                if following not in self.pending and self.eligible(following) and needed(following):
+                    self.pending[following] = self._submit(following)
+            return self.pending[key].result()
         except Exception as exc:
+            if isinstance(exc, (BrokenProcessPool, OSError)):
+                self.disabled = True
+                for future in self.pending.values():
+                    future.cancel()
             logger.warning("Contact prefetch failed for %.3f-%.3f; retrying synchronously: %s",
                            key[0], key[1], exc)
             return None

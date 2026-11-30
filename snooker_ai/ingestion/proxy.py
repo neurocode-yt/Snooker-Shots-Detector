@@ -13,6 +13,8 @@ from snooker_ai.utils.acceleration import acceleration_enabled
 from snooker_ai.utils.ffmpeg import FFmpegError, find_ffmpeg, run_command, supports_encoder
 from snooker_ai.utils.logging import get_logger
 from snooker_ai.utils.timebase import TimeMapper
+from snooker_ai.utils.video import IncompleteVideoError
+from snooker_ai.utils.persistence import atomic_text
 
 logger = get_logger("ingestion.proxy")
 
@@ -66,6 +68,10 @@ def generate_proxy(
         target_fps = min(target_fps, float(metadata.fps))
     crf = int(proxy_cfg.get("crf", 28))
     preset = str(proxy_cfg.get("preset", "veryfast"))
+    # Auto x264 threading changes the decoded analysis pixels across CPUs.
+    # Preserve desktop defaults and cache signatures when unspecified.
+    cpu_threads = proxy_cfg.get("cpu_threads")
+    thread_args = [] if cpu_threads is None else ["-threads", str(max(1, int(cpu_threads)))]
     keyframe_s = max(0.25, float(proxy_cfg.get("seek_keyframe_seconds", 2.0)))
     gop_frames = max(1, int(round(target_fps * keyframe_s)))
     review_audio_bitrate = str(proxy_cfg.get("review_audio_bitrate", "96k"))
@@ -90,6 +96,8 @@ def generate_proxy(
         },
         "audio": {"source": source_signature, "sample_rate": audio_sr},
     }
+    if cpu_threads is not None:
+        signatures["video"]["cpu_threads"] = int(thread_args[-1])
     try:
         previous_signatures = json.loads(signature_path.read_text(encoding="utf-8"))
         if not isinstance(previous_signatures, dict):
@@ -113,6 +121,7 @@ def generate_proxy(
                 or int(existing.width or 0) != pw
                 or int(existing.height or 0) != ph
                 or bool(existing.has_audio) != bool(metadata.has_audio)
+                or abs(existing.duration - metadata.duration) > max(.25, 2 / target_fps)
             ):
                 reuse_proxy = False
                 logger.info(
@@ -195,6 +204,7 @@ def generate_proxy(
                 f"scale={pw}:{ph}:flags=bicubic,fps={target_fps}",
                 "-c:v",
                 "libx264",
+                *thread_args,
                 "-preset",
                 preset,
                 "-crf",
@@ -232,6 +242,7 @@ def generate_proxy(
                 f"scale={pw}:{ph}:flags=bicubic,fps={target_fps}",
                 "-c:v",
                 "libx264",
+                *thread_args,
                 "-preset",
                 preset,
                 "-crf",
@@ -288,18 +299,17 @@ def generate_proxy(
     elif not metadata.has_audio:
         logger.info("Source has no audio; skipping audio extract")
 
-    temporary_signature = signature_path.with_suffix(".json.tmp")
-    temporary_signature.write_text(json.dumps(signatures), encoding="utf-8")
-    temporary_signature.replace(signature_path)
-
     # Probe proxy duration for mapper (may differ by a few frames)
     from snooker_ai.ingestion.probe import probe_video
 
-    try:
-        proxy_meta = probe_video(proxy_path)
-        proxy_duration = proxy_meta.duration
-    except Exception:
-        proxy_duration = metadata.duration
+    proxy_meta = probe_video(proxy_path)
+    proxy_duration = proxy_meta.duration
+    if abs(proxy_duration - metadata.duration) > max(.25, 2 / target_fps):
+        raise IncompleteVideoError(
+            f"Analysis proxy has {proxy_duration:.2f}s, but the source has {metadata.duration:.2f}s. "
+            "The full video was not converted. Use Continue to regenerate the proxy."
+        )
+    atomic_text(signature_path, json.dumps(signatures))
 
     mapper = TimeMapper(
         source_duration=metadata.duration,

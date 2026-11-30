@@ -57,7 +57,54 @@ Open http://127.0.0.1:8000
 | Symptom | Fix |
 |---------|-----|
 | `ffmpeg not found` | Install FFmpeg; restart terminal; check PATH |
+| Upload says `No space left on device` / insufficient storage | Free space on the upload drive. Uploads need the source size plus a 256 MiB reserve; analysis and export need additional room. HTTP 507 reports insufficient upload storage. |
 | OpenCV import error | `pip install opencv-python-headless` |
 | librosa / soundfile issues | `pip install soundfile`; install [VC++ redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) |
 | Export fails on no-audio | Pipeline retries without audio automatically |
 | CUDA not used | Phase 1 is CPU CV; GPU reserved for optional torch models |
+
+Uploads default to `data/uploads` on the project's drive. A full drive is a
+storage problem even when RAM is available. The upload handler checks capacity
+before copying and during each chunk, removes its failed partial copy, and
+publishes a video path only after saving it completely. Existing videos and
+finished jobs are preserved. The reserve can be changed with
+`api.upload_reserve_mb`; it is a minimum upload reserve, not an estimate of
+space required for the whole processing job.
+
+## Open in CapCut
+
+The editable-project integration accepts Windows CapCut 9.5 or later. Discovery
+checks Local AppData, the registered Windows user folder, and CapCut's Windows
+installation and App Paths registrations for both per-user/machine and 32/64-bit registry views.
+Custom drive installations are supported without an AppData directory junction.
+Registry uninstall commands are read only as paths and are never executed.
+Discovery prefers actual executables in version folders over the shared launcher,
+so an incomplete newer update directory cannot hide a usable version.
+The project-directory spelling saved by CapCut is preserved across junctions.
+
+Successful discovery saves the verified executable in `data/capcut_installation.json`
+(under `paths.data_dir` when customized). The file is local and excluded from Git.
+The executable must still exist before it is accepted; this is a recovery path,
+not a forced availability result. A missing configured executable also falls
+back to automatic discovery. The button always makes a fresh opening request,
+even when a previous browser status check failed.
+
+If an already installed CapCut is reported missing, check
+`http://127.0.0.1:8007/api/capcut` (use your server's port). After a code update,
+the running Python process must be restarted to load the updated detector. Pause
+and save active work first. A completed video does not need another analysis or
+export: restart the server, refresh the page, and retry **Open in CapCut**.
+
+For an unusual installation, the existing configuration overrides are:
+
+```yaml
+capcut:
+  executable_path: 'D:\Your CapCut Folder\Apps\CapCut.exe'
+  # Optional: use only when CapCut's own project index does not record this path.
+  # projects_dir: 'D:\Your Projects\com.lveditor.draft'
+```
+
+Set these to the actual local paths and restart the server. The integration
+creates a fresh named project, keeps the source media at its existing path,
+backs up the project index and preserves previous drafts. It does not require
+reinstalling CapCut just because a server cannot discover its executable.

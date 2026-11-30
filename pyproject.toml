@@ -26,6 +26,7 @@ classifiers = [
 ]
 dependencies = [
     "numpy>=1.24.0,<2.0.0",
+    "Pillow>=10.1.0",
     "opencv-python-headless>=4.8.0,<4.11.0",
     "scipy>=1.11.0,<1.15.0",
     "librosa>=0.10.0,<0.11.0",
@@ -80,6 +81,7 @@ include = ["snooker_ai*", "apps*"]
 [tool.setuptools.package-data]
 "snooker_ai.scene_detection" = ["assets/*.png"]
 "snooker_ai.rendering" = ["assets/*.json"]
+"snooker_ai.pot_detection" = ["assets/*.npz"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

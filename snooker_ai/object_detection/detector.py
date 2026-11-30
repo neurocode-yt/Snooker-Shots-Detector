@@ -47,6 +47,7 @@ class Detection:
     cue_sphere_red_occlusion: bool = False
     cue_sphere_black_occlusion: bool = False
     cue_sphere_colour_occlusion: bool = False
+    object_sphere_supported: bool = False
 
     def __post_init__(self) -> None:
         _, _, w, h = self.bbox
@@ -81,6 +82,8 @@ class _Proposal:
     cue_sphere_red_occlusion: bool = False
     cue_sphere_black_occlusion: bool = False
     cue_sphere_colour_occlusion: bool = False
+    object_sphere_supported: bool = False
+    cue_body_measured: bool = False
 
 
 class ObjectDetector:
@@ -155,10 +158,9 @@ class ObjectDetector:
 
     @staticmethod
     def _table_bbox(mask: np.ndarray) -> tuple[int, int, int, int]:
-        points = cv2.findNonZero(mask)
-        if points is None:
+        x, y, w, h = cv2.boundingRect(mask)
+        if not w:
             return 0, 0, mask.shape[1], mask.shape[0]
-        x, y, w, h = cv2.boundingRect(points)
         return x, y, x + w, y + h
 
     def _diameter_prior(self, table_w: int, table_h: int) -> float:
@@ -231,8 +233,10 @@ class ObjectDetector:
                 anchor=(upper_ball_margin, 0),
             )
             warm_spheres = self._warm_cue_spheres(hsv, upper_mask)
+            colour_spheres = self._closeup_colour_spheres(hsv, upper_mask) if allow_closeup_scale else []
         else:
             warm_spheres = []
+            colour_spheres = []
         diameter_prior = self._diameter_prior(table_w, table_h)
         if partial_view and allow_closeup_scale:
             # A close-up can show a 50px white ball on only a fraction of the
@@ -240,6 +244,7 @@ class ObjectDetector:
             # from an enclosed, circular white component with a cloth annulus.
             observed = max(
                 self._closeup_diameter(roi, roi_mask, hsv=hsv),
+                max((2*p.radius for p in colour_spheres),default=0.),
                 max((p.radius * 2 for p in warm_spheres), default=0.0),
             )
             if observed > diameter_prior and (
@@ -279,23 +284,42 @@ class ObjectDetector:
         )
         count, labels, stats, _ = cv2.connectedComponentsWithStats(foreground_components)
         foreground_ids = []
+        red_mask = None
         ball_area = np.pi * radius_prior * radius_prior
         for component in range(1, count):
             component_x, component_y, cw, ch, area = stats[component]
             if area < ball_area * 2.5:
                 continue
-            component_pixels = hsv[component_y:component_y+ch, component_x:component_x+cw][
-                labels[component_y:component_y+ch, component_x:component_x+cw] == component
-            ]
-            red = ((component_pixels[:, 0] < 15) | (component_pixels[:, 0] > 165)) & (component_pixels[:, 1] > 110)
             elongated = max(cw, ch) > 3 * diameter_prior and max(cw, ch) > 3 * min(cw, ch)
-            if elongated or (area > ball_area * 6 and float(np.mean(red)) < 0.65):
+            if elongated:
                 foreground_ids.append(component)
-        foreground = np.isin(labels, foreground_ids) if foreground_ids else None
+                continue
+            if area <= ball_area * 6:
+                continue
+            if red_mask is None:
+                red_mask = cv2.inRange(hsv, (0, 111, 0), (14, 255, 255))
+                red_mask |= cv2.inRange(hsv, (166, 111, 0), (179, 255, 255))
+            bounds = np.s_[component_y:component_y+ch, component_x:component_x+cw]
+            reds = red_mask[bounds]
+            red_count = cv2.countNonZero(reds)
+            # All red pixels in the box are an upper bound on its component.
+            # Labels only matter for boxes that could contain a cluster of reds.
+            if red_count / area >= 0.65:
+                in_component = cv2.compare(labels[bounds], component, cv2.CMP_EQ)
+                red_count = cv2.countNonZero(cv2.bitwise_and(reds, in_component))
+            if red_count / area < 0.65:
+                foreground_ids.append(component)
+        foreground = None
+        if foreground_ids:
+            # Connected-component ids are dense in [0, count). Indexed lookup
+            # avoids building a general set-membership search for every pixel.
+            rejected = np.zeros(count, dtype=np.uint8)
+            rejected[foreground_ids] = 1
+            foreground = rejected[labels]
         if foreground is not None:
             margin = max(1, int(round(diameter_prior * 0.35)))
             foreground = cv2.dilate(
-                foreground.astype(np.uint8),
+                foreground,
                 cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * margin + 1, 2 * margin + 1)),
             ) > 0
         # A light opening removes codec speckle without joining a cluster of reds.
@@ -305,7 +329,7 @@ class ObjectDetector:
             cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)),
         )
 
-        proposals: list[_Proposal] = list(warm_spheres)
+        proposals: list[_Proposal] = list(warm_spheres)+list(colour_spheres)
 
         # The cue ball is often motion-blurred at the exact impact frame and can
         # lose the crisp circular edge required by HoughCircles.  A dedicated
@@ -381,19 +405,41 @@ class ObjectDetector:
                 ix, iy = int(round(float(cx))), int(round(float(cy)))
                 if not (0 <= ix < table_w and 0 <= iy < table_h):
                     continue
-                if inner_mask[iy, ix] == 0:
+                measured = _Proposal(float(cx),float(cy),float(radius),.58)
+                blurred = (partial_view and bool(colour_spheres)
+                           and self._blurred_ivory_circle(hsv,cloth,measured))
+                if inner_mask[iy, ix] == 0 and not blurred:
                     continue
                 local_r = max(2, int(round(float(radius) * 0.8)))
                 yy0, yy1 = max(0, iy - local_r), min(table_h, iy + local_r + 1)
                 xx0, xx1 = max(0, ix - local_r), min(table_w, ix + local_r + 1)
                 patch = deviation[yy0:yy1, xx0:xx1]
-                if patch.size == 0 or np.count_nonzero(patch) / patch.size < 0.08:
+                if patch.size == 0 or np.count_nonzero(patch) / patch.size < 0.08 and not blurred:
                     continue
-                proposals.append(
-                    _Proposal(float(cx), float(cy), float(radius), 0.58)
-                )
+                if blurred:
+                    measured.cue_sphere_supported=True
+                    measured.shape_confidence=.85
+                    measured.cue_body_measured=True
+                proposals.append(measured)
 
         proposals = self._merge_proposals(proposals, diameter_prior)
+        colour_cache = {}
+
+        def colours(proposal):
+            key = (proposal.cx, proposal.cy, proposal.radius)
+            if key not in colour_cache:
+                colour_cache[key] = self._colour_scores(hsv, cloth, *key)
+            return colour_cache[key]
+
+        if main_table_view and not partial_view and not any(
+            colours(p)[0] >= .65 and colours(p)[2] >= .80 for p in proposals
+        ):
+            # The same ivory ball can turn yellow-green under arena lighting
+            # in a full-table view. Keep its sphere proof available there too,
+            # bounded by the measured table/ball scale to exclude hands.
+            ivory = [p for p in self._warm_cue_spheres(hsv, roi_mask)
+                     if .5*diameter_prior <= 2*p.radius <= 2.2*diameter_prior]
+            proposals = self._merge_proposals(proposals+ivory, diameter_prior)
         detections: list[Detection] = []
         plausible_diameters: list[float] = []
         for proposal in proposals:
@@ -402,9 +448,16 @@ class ObjectDetector:
                 px = int(np.clip(round(proposal.cx), 0, table_w - 1))
                 py = int(np.clip(round(proposal.cy), 0, table_h - 1))
                 in_foreground = bool(foreground[py, px])
-            color_conf, deviation_conf, surround_conf = self._colour_scores(
-                hsv, cloth, proposal.cx, proposal.cy, proposal.radius
-            )
+            blurred_ivory = (partial_view and bool(colour_spheres)
+                             and self._blurred_ivory_circle(hsv, cloth, proposal))
+            if blurred_ivory:
+                proposal.cue_sphere_supported = True
+                proposal.shape_confidence = max(.85, proposal.shape_confidence)
+            if in_foreground and not (proposal.cue_sphere_supported or proposal.object_sphere_supported):
+                continue
+            color_conf, deviation_conf, surround_conf = colours(proposal)
+            if blurred_ivory:
+                color_conf = max(.60, color_conf)
             # In a main camera, a rounded wrist can fit the ivory recovery mask
             # while remaining attached to broad foreground. A real overlapping
             # colour provides separate occlusion proof; close-up recovery retains
@@ -414,8 +467,6 @@ class ObjectDetector:
                                or proposal.cue_sphere_colour_occlusion)
             if (main_table_view and in_foreground and proposal.cue_sphere_supported
                     and surround_conf < .65 and not colour_occluded):
-                continue
-            if in_foreground and not proposal.cue_sphere_supported:
                 continue
             if deviation_conf < 0.08:
                 continue
@@ -468,6 +519,7 @@ class ObjectDetector:
                     cue_sphere_red_occlusion=proposal.cue_sphere_red_occlusion and cue_ball,
                     cue_sphere_black_occlusion=proposal.cue_sphere_black_occlusion and cue_ball,
                     cue_sphere_colour_occlusion=proposal.cue_sphere_colour_occlusion and cue_ball,
+                    object_sphere_supported=proposal.object_sphere_supported and not cue_ball,
                 )
             )
             if shape >= 0.45 and 0.40 * diameter_prior <= diameter <= 2.2 * diameter_prior:
@@ -527,7 +579,7 @@ class ObjectDetector:
                 continue
             circularity = 4 * np.pi * area / perimeter**2
             fill = area / max(1, np.pi * radius**2)
-            _, _, surround = self._colour_scores(hsv, cloth, cx, cy, radius)
+            surround = self._cloth_surround(cloth, cx, cy, radius)
             if circularity >= 0.55 and fill >= 0.40 and surround >= 0.70:
                 # A tiny specular highlight on a green/yellow ball can be more
                 # circular than the shaded white sphere. Prefer the large
@@ -536,6 +588,66 @@ class ObjectDetector:
                 if score > best[0]:
                     best = (score, radius * 2)
         return best[1]
+
+    def _blurred_ivory_circle(self, hsv, cloth, proposal):
+        """A measured circular edge and ivory pixels can survive defocus.
+
+        Called only with an independently measured large coloured reference in
+        the same close-up. Pale skin, glove white and saturated yellow fail the
+        warm-body and highlight tests; cloth support is still required.
+        """
+        if proposal.radius < 20:
+            return False
+        x, y, radius = proposal.cx, proposal.cy, proposal.radius
+        r=max(2,round(radius*.60))
+        x0,x1=max(0,round(x)-r),min(hsv.shape[1],round(x)+r+1)
+        y0,y1=max(0,round(y)-r),min(hsv.shape[0],round(y)+r+1)
+        yy,xx=np.ogrid[y0:y1,x0:x1]
+        pixels=hsv[y0:y1,x0:x1][(xx-x)**2+(yy-y)**2<=r*r]
+        if len(pixels)<30:
+            return False
+        hue,sat,value=np.median(pixels,axis=0)
+        cap=np.mean((pixels[:,1]<145)&(pixels[:,2]>=200))
+        if not (25<=hue<=55 and 35<=sat<=210 and value>=115 and cap>=.08):
+            return False
+        return self._cloth_surround(cloth, x, y, radius) >= .50
+
+    def _closeup_colour_spheres(self, hsv, mask):
+        """A sharp coloured sphere supplies scale when the white is out of focus."""
+        hue, sat, value = cv2.split(hsv)
+        contours = []
+        families = [((hue < 15) | (hue >= 140)) & (sat >= 110) & (value >= 55),
+                    (hue >= 16) & (hue <= 34) & (sat >= 110) & (value >= 55),
+                    (hue >= 95) & (hue <= 135) & (sat >= 110) & (value >= 55)]
+        for family in families:
+            coloured = family.astype(np.uint8)*255
+            found, _ = cv2.findContours(coloured,cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_SIMPLE)
+            contours.extend(found)
+        cloth = cv2.inRange(hsv, self.cloth_lower, self.cloth_upper)
+        spheres = []
+        for contour in contours:
+            area = cv2.contourArea(contour)
+            perimeter = cv2.arcLength(contour, True)
+            if area < 100 or perimeter <= 0:
+                continue
+            (x, y), radius = cv2.minEnclosingCircle(contour)
+            _, _, width, height = cv2.boundingRect(contour)
+            hull = cv2.convexHull(contour)
+            hull_area = cv2.contourArea(hull)
+            hull_perimeter = cv2.arcLength(hull, True)
+            if (not 12 <= radius <= min(min(hsv.shape[:2])*.38,max(hsv.shape[:2])*.18)
+                    or not .70 <= width/max(height,1) <= 1.45
+                    or 4*np.pi*area/perimeter**2 < .65
+                    or 4*np.pi*hull_area/max(1,hull_perimeter**2)<.85
+                    or area/max(1,hull_area)<.90
+                    or area/max(1,np.pi*radius**2) < .65
+                    or mask[min(mask.shape[0]-1,round(y)),min(mask.shape[1]-1,round(x))] == 0):
+                continue
+            surround = self._cloth_surround(cloth, x, y, radius)
+            if surround >= .25:
+                spheres.append(_Proposal(x,y,radius,.80+.15*4*np.pi*hull_area/hull_perimeter**2,
+                                         object_sphere_supported=True))
+        return spheres
 
     def _warm_cue_spheres(
         self, hsv: np.ndarray, mask: np.ndarray, *, green_cast_only: bool = False,
@@ -599,12 +711,84 @@ class ObjectDetector:
         # that cast joins the white ball to the bridge instead of its outline.
         neutral = cv2.inRange(hsv, (0, 0, 150), (139, 25, 255))
         candidate_mask = cv2.bitwise_and(cv2.bitwise_or(warm, neutral), mask)
-        original_mask = candidate_mask
+        # Broad/cooler colour passes often produce identical measured masks.
+        # Reuse only byte-identical masks with the same opening policy. Keep
+        # their contour order and duplicates: both affect proposal merging.
+        contour_key = ("mask", strong_green_cast, candidate_mask.shape, candidate_mask.tobytes())
+        contours = contour_cache.get(contour_key)
+        if contours is None:
+            contours = self._warm_mask_contours(candidate_mask, strong_green_cast=strong_green_cast)
+            contour_cache[contour_key] = contours
+        cloth = cv2.inRange(hsv, self.cloth_lower, self.cloth_upper)
+        proposals = []
+        for contour in contours:
+            # Tiny codec fragments need only this cheap necessary gate. Do not
+            # retain their byte keys or build proposal copies for them.
+            if cv2.contourArea(contour) < 30:
+                continue
+            key = (strong_green_cast, contour.shape, contour.tobytes())
+            if key not in contour_cache:
+                contour_cache[key] = self._ivory_contour_proposals(
+                    hsv, cloth, contour, strong_green_cast=strong_green_cast,
+                    _evidence_cache=contour_cache,
+                )
+            # Proposal merging mutates its inputs. Each occurrence owns a copy.
+            proposals.extend(replace(p) for p in contour_cache[key])
+        if not green_cast_only and not strong_green_cast:
+            # A green shadow can leave only the pale upper cap in the ivory
+            # mask. Fit an independent circular image edge before treating
+            # that cap's displaced centre as the ball's position.
+            proposals = [self._shaded_sphere_body(hsv, cloth, p, contour_cache) for p in proposals]
+            proposals.extend(self._warm_cue_spheres(
+                hsv, mask, green_cast_only=True, _contour_cache=contour_cache,
+            ))
+            # Broader colour recovery must not pull an already measured ivory
+            # centre towards a joined bridge/fingertip component.
+            proposals.extend(
+                recovered for recovered in self._warm_cue_spheres(
+                    hsv, mask, strong_green_cast=True, _contour_cache=contour_cache,
+                )
+                if not any(np.hypot(recovered.cx-prior.cx, recovered.cy-prior.cy)
+                           <= .80*(recovered.radius+prior.radius) for prior in proposals)
+            )
+        return proposals
+
+    def _shaded_sphere_body(self, hsv, cloth, proposal, cache):
+        if (proposal.radius < 12 or proposal.cue_sphere_red_occlusion
+                or proposal.cue_sphere_black_occlusion or proposal.cue_sphere_colour_occlusion):
+            return proposal
+        key = ('shaded_body', proposal.cx, proposal.cy, proposal.radius)
+        if key in cache:
+            return replace(cache[key])
+        radius = proposal.radius
+        x0, x1 = max(0, round(proposal.cx-2*radius)), min(hsv.shape[1], round(proposal.cx+2*radius))
+        y0, y1 = max(0, round(proposal.cy-1.5*radius)), min(hsv.shape[0], round(proposal.cy+2.5*radius))
+        patch = cv2.cvtColor(cv2.cvtColor(hsv[y0:y1,x0:x1], cv2.COLOR_HSV2BGR), cv2.COLOR_BGR2GRAY)
+        circles = cv2.HoughCircles(patch, cv2.HOUGH_GRADIENT, dp=1, minDist=max(8, radius*.7),
+            param1=80, param2=max(18, radius), minRadius=round(radius*1.2), maxRadius=round(radius*1.7))
+        choices = []
+        if circles is not None:
+            for x, y, r in circles[0]:
+                x, y = float(x+x0), float(y+y0)
+                distance = float(np.hypot(x-proposal.cx,y-proposal.cy))
+                if (not .3*radius <= y-proposal.cy <= radius
+                        or distance > radius or abs(x-proposal.cx) > .35*radius
+                        or distance+.5*radius > 1.1*r):
+                    continue
+                surround = self._cloth_surround(cloth, x, y, float(r))
+                if surround >= .55:
+                    choices.append((distance, replace(proposal,cx=x,cy=y,radius=float(r))))
+        answer = min(choices,key=lambda item:item[0])[1] if choices else proposal
+        cache[key] = replace(answer)
+        return answer
+
+    @staticmethod
+    def _warm_mask_contours(original_mask: np.ndarray, *, strong_green_cast: bool) -> list[np.ndarray]:
+        """Measured outlines only; independent of colour, scale and temporal state."""
         candidate_mask = cv2.morphologyEx(
-            candidate_mask, cv2.MORPH_OPEN,
+            original_mask, cv2.MORPH_OPEN,
             cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)),
         )
-        cloth = cv2.inRange(hsv, self.cloth_lower, self.cloth_upper)
         contours, _ = cv2.findContours(
             candidate_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
         )
@@ -636,8 +820,8 @@ class ObjectDetector:
             ):
                 continue
             size = min(25 if strong_green_cast else 13, max(3, int(round(radius * .75)) | 1))
-            x0, x1 = max(0, x-size), min(hsv.shape[1], x+bw+size)
-            y0, y1 = max(0, y-size), min(hsv.shape[0], y+bh+size)
+            x0, x1 = max(0, x-size), min(original_mask.shape[1], x+bw+size)
+            y0, y1 = max(0, y-size), min(original_mask.shape[0], y+bh+size)
             # Re-open the original measured pixels rather than filling its
             # outline or applying successive openings to its shaded edge.
             patch = original_mask[y0:y1, x0:x1]
@@ -649,38 +833,11 @@ class ObjectDetector:
                 )
                 separated, _ = cv2.findContours(opened, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
                 detached_contours.extend(c + offset for c in separated)
-        contours = list(contours) + detached_contours
-        proposals = []
-        for contour in contours:
-            # Tiny codec fragments need only this cheap necessary gate. Do not
-            # retain their byte keys or build proposal copies for them.
-            if cv2.contourArea(contour) < 30:
-                continue
-            key = (strong_green_cast, contour.shape, contour.tobytes())
-            if key not in contour_cache:
-                contour_cache[key] = self._ivory_contour_proposals(
-                    hsv, cloth, contour, strong_green_cast=strong_green_cast,
-                )
-            # Proposal merging mutates its inputs. Each occurrence owns a copy.
-            proposals.extend(replace(p) for p in contour_cache[key])
-        if not green_cast_only and not strong_green_cast:
-            proposals.extend(self._warm_cue_spheres(
-                hsv, mask, green_cast_only=True, _contour_cache=contour_cache,
-            ))
-            # Broader colour recovery must not pull an already measured ivory
-            # centre towards a joined bridge/fingertip component.
-            proposals.extend(
-                recovered for recovered in self._warm_cue_spheres(
-                    hsv, mask, strong_green_cast=True, _contour_cache=contour_cache,
-                )
-                if not any(np.hypot(recovered.cx-prior.cx, recovered.cy-prior.cy)
-                           <= .80*(recovered.radius+prior.radius) for prior in proposals)
-            )
-        return proposals
+        return list(contours) + detached_contours
 
     def _ivory_contour_proposals(
         self, hsv: np.ndarray, cloth: np.ndarray, contour: np.ndarray, *,
-        strong_green_cast: bool,
+        strong_green_cast: bool, _evidence_cache: dict | None = None,
     ) -> list[_Proposal]:
         """Evaluate one measured outline, independently of its mask/retry."""
         area = float(cv2.contourArea(contour))
@@ -691,7 +848,15 @@ class ObjectDetector:
         # A low-camera ball can occupy much of a shallow cloth strip's height.
         if not 4 <= radius <= min(min(hsv.shape[:2]) * .48, max(hsv.shape[:2]) * .18):
             return []
-        occluded = self._occluded_cue_sphere(hsv, cloth, contour)
+        if _evidence_cache is None:
+            occluded = self._occluded_cue_sphere(hsv, cloth, contour)
+        else:
+            # Occlusion proof is identical across the colour passes for this
+            # exact contour/image. Only the ordinary ivory gates below vary.
+            evidence_key = ("occlusion", contour.shape, contour.tobytes())
+            if evidence_key not in _evidence_cache:
+                _evidence_cache[evidence_key] = self._occluded_cue_sphere(hsv, cloth, contour)
+            occluded = _evidence_cache[evidence_key]
         proposals = [occluded] if occluded is not None else []
         _, _, bw, bh = cv2.boundingRect(contour)
         circularity = 4 * np.pi * area / perimeter**2
@@ -722,7 +887,7 @@ class ObjectDetector:
             plausible_colour = 15 <= hue <= 44 and 35 <= sat <= 125 and value >= 150
         if not plausible_colour or neutral_cap < 0.25:
             return proposals
-        _, _, surround = self._colour_scores(hsv, cloth, cx, cy, radius)
+        surround = self._cloth_surround(cloth, cx, cy, radius)
         red_occlusion = .10 <= surround < .30 and self._red_neighbors_occlude_sphere(hsv, cx, cy, radius)
         black_occlusion = .20 <= surround < .45 and self._black_neighbor_occludes_sphere(hsv, cx, cy, radius)
         colour_occlusion = .12 <= surround < .30 and self._round_colour_overlaps_sphere(hsv, cx, cy, radius)
@@ -801,7 +966,7 @@ class ObjectDetector:
         cap = np.mean((pixels[:, 1] < 110) & (pixels[:, 2] >= 210))
         if not (15 <= hue <= 44 and saturation <= 125 and value >= 150 and cap >= .25):
             return None
-        _, _, surround = self._colour_scores(hsv, cloth, cx, cy, radius)
+        surround = self._cloth_surround(cloth, cx, cy, radius)
         if not .04 <= surround < .45:
             return None
         if not self._round_colour_overlaps_sphere(hsv, cx, cy, radius, minimum_overlap=.08):
@@ -969,7 +1134,7 @@ class ObjectDetector:
         proposals: list[_Proposal], diameter_prior: float
     ) -> list[_Proposal]:
         merged: list[_Proposal] = []
-        for proposal in sorted(proposals, key=lambda p: p.shape_confidence, reverse=True):
+        for proposal in sorted(proposals, key=lambda p: (p.cue_body_measured, p.shape_confidence), reverse=True):
             match: Optional[_Proposal] = None
             for current in merged:
                 distance = float(np.hypot(proposal.cx - current.cx, proposal.cy - current.cy))
@@ -983,7 +1148,8 @@ class ObjectDetector:
             # A Hough edge can be displaced into the shaded lower hemisphere.
             # Preserve the independently fitted ivory component when combining
             # it with weaker ordinary circular proposals.
-            if proposal.cue_sphere_supported and not match.cue_sphere_supported:
+            if (proposal.cue_body_measured and not match.cue_body_measured
+                    or proposal.cue_sphere_supported and not match.cue_sphere_supported):
                 match.cx, match.cy, match.radius = proposal.cx, proposal.cy, proposal.radius
             elif not match.cue_sphere_supported:
                 match.cx = (match.cx * match.source_count + proposal.cx * proposal.source_count) / total
@@ -995,6 +1161,8 @@ class ObjectDetector:
             match.cue_sphere_red_occlusion |= proposal.cue_sphere_red_occlusion
             match.cue_sphere_black_occlusion |= proposal.cue_sphere_black_occlusion
             match.cue_sphere_colour_occlusion |= proposal.cue_sphere_colour_occlusion
+            match.object_sphere_supported |= proposal.object_sphere_supported
+            match.cue_body_measured |= proposal.cue_body_measured
             match.shape_confidence = min(
                 1.0, max(match.shape_confidence, proposal.shape_confidence) + 0.08
             )
@@ -1034,19 +1202,28 @@ class ObjectDetector:
         white_score = float(np.sqrt(brightness * neutrality))
         cloth_patch = cloth_mask[y0:y1, x0:x1]
         deviation = float(np.count_nonzero((cloth_patch == 0) & disc) / max(1, np.count_nonzero(disc)))
-        # Annulus outside the candidate should be green cloth.  This strongly
-        # suppresses bright pocket jaws, rail bolts and scoreboard glyphs.
+        surround = ObjectDetector._cloth_surround(cloth_mask, cx, cy, radius)
+        return white_score, float(np.clip(deviation, 0, 1)), surround
+
+    @staticmethod
+    def _cloth_surround(cloth_mask: np.ndarray, cx: float, cy: float, radius: float) -> float:
+        """Fraction of the visible annulus covered by cloth, for a visible candidate disc."""
+        h, w = cloth_mask.shape
+        ix, iy = int(round(cx)), int(round(cy))
+        r = max(2, int(round(radius * 0.72)))
+        if not (0 <= ix < w and 0 <= iy < h):
+            nearest_x = min(max(ix, 0), w - 1)
+            nearest_y = min(max(iy, 0), h - 1)
+            if not w or not h or (nearest_x - cx) ** 2 + (nearest_y - cy) ** 2 > r * r:
+                return 0.0
         outer_r = max(r + 1, int(round(radius * 1.9)))
         ox0, ox1 = max(0, ix - outer_r), min(w, ix + outer_r + 1)
         oy0, oy1 = max(0, iy - outer_r), min(h, iy + outer_r + 1)
         oyy, oxx = np.ogrid[oy0:oy1, ox0:ox1]
-        outer = (oxx - cx) ** 2 + (oyy - cy) ** 2 <= float(outer_r * outer_r)
-        inner = (oxx - cx) ** 2 + (oyy - cy) ** 2 <= float(max(r, 1) * max(r, 1))
+        distance_squared = (oxx - cx) ** 2 + (oyy - cy) ** 2
+        outer = distance_squared <= float(outer_r * outer_r)
+        inner = distance_squared <= float(r * r)
         annulus = outer & ~inner
         cloth_outer = cloth_mask[oy0:oy1, ox0:ox1]
-        surround = (
-            float(np.count_nonzero((cloth_outer > 0) & annulus) / np.count_nonzero(annulus))
-            if np.count_nonzero(annulus)
-            else 0.0
-        )
-        return white_score, float(np.clip(deviation, 0, 1)), float(np.clip(surround, 0, 1))
+        count = np.count_nonzero(annulus)
+        return float(np.count_nonzero((cloth_outer > 0) & annulus) / count) if count else 0.0

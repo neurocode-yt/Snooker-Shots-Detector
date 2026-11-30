@@ -3,27 +3,37 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import subprocess
 import threading
 import time
 import uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Literal, Optional
 
-from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from snooker_ai.utils.models import BaseModel, Field
 
 from snooker_ai.config import Config, load_config
 from snooker_ai.ingestion.probe import probe_video
 from snooker_ai.jobs.store import JobStore
+from snooker_ai.jobs.lease import JobLease
+from snooker_ai.jobs.queue import MatchQueue
+from snooker_ai.utils.work_control import WorkControl, WorkPaused, current_control, check_pause
 from snooker_ai.pipeline.analyzer import Analyzer as Analyzer
 from snooker_ai.pipeline.algorithms import Algorithm, algorithm_capabilities, create_analyzer
 from snooker_ai.rendering.exporter import Exporter
+from snooker_ai.rendering.shorts import ShortsManager
+from apps.api.shorts import install_shorts_routes
+from apps.api.work import install_work_routes
+from apps.api.projects import install_project_routes
+from apps.api.uploads import save_upload
 from snooker_ai.rendering.capcut import (
     CapCutUnavailable,
     create_capcut_project,
@@ -37,6 +47,7 @@ from snooker_ai.types import (
     JobStatus,
     ShotRecord,
     ShotUpdate,
+    ShotSelection,
 )
 from snooker_ai.utils.logging import get_logger, setup_logging
 
@@ -44,6 +55,10 @@ logger = get_logger("api")
 
 # In-process job locks
 _locks: dict[str, threading.Lock] = {}
+_ACTIVE_STATUSES = {status.value for status in (
+    JobStatus.PENDING, JobStatus.VALIDATING, JobStatus.PROXY, JobStatus.ANALYZING,
+    JobStatus.DETECTING, JobStatus.REFINING, JobStatus.SEGMENTING, JobStatus.EXPORTING,
+)}
 
 
 class VideoFileResponse(FileResponse):
@@ -130,13 +145,20 @@ class AnalyzeBody(BaseModel):
     job_id: Optional[str] = None
     mode: str = "strict"
     algorithm: Optional[Algorithm] = None
+    selection: Optional[ShotSelection] = None
     resume: bool = True
     auto_export: bool = True
+    submission_token: Optional[str] = Field(default=None, max_length=128)
+
+
+class QueueSettingsBody(BaseModel):
+    processing_order: Literal["sequential", "parallel"]
 
 
 class RestartBody(BaseModel):
     mode: Optional[str] = None
     algorithm: Optional[Algorithm] = None
+    selection: Optional[ShotSelection] = None
     force: bool = True
     auto_export: Optional[bool] = None
 
@@ -169,6 +191,14 @@ class SplitShotBody(BaseModel):
     at_time: float
 
 
+class EndTrimBody(BaseModel):
+    seconds: float = Field(default=2., ge=0, le=3600, allow_inf_nan=False)
+    long_seconds: float | None = Field(default=None, ge=0, le=3600, allow_inf_nan=False)
+    long_threshold: float = Field(default=7., ge=0, le=3600, allow_inf_nan=False)
+    shot_ids: list[int] | None = Field(default=None, min_length=1, max_length=10000)
+    reset: bool = False
+
+
 class SourceRangeBody(BaseModel):
     start: float
     end: float
@@ -194,27 +224,102 @@ def _run_analysis(
     if not lock.acquire(blocking=False):
         logger.warning("Job %s already running", job_id)
         return
+    lease = JobLease(store.job_dir(job_id))
+    if not lease.acquire():
+        lock.release()
+        logger.warning("Job %s is running in another process", job_id)
+        return
+    control = WorkControl(store.job_dir(job_id))
+    token = current_control.set(control)
     try:
-        algorithm = Algorithm.parse(store.get_meta(job_id).get("algorithm"))
-        analyzer = create_analyzer(cfg, store.job_dir(job_id), algorithm)
+        check_pause()
+        job_meta = store.get_meta(job_id)
+        if job_meta.pop("resume_export", None) is not None:
+            store._write_meta(job_id, job_meta)
+        algorithm = Algorithm.parse(job_meta.get("algorithm"))
+        selection = ShotSelection(job_meta.get("selection", "all"))
+        reused_result = None
+        fast_variant = bool(job_meta.get("reuse_saved_detection") and not force_reanalyze)
+        if fast_variant:
+            if store.source_fingerprint(source) != job_meta.get("source_fingerprint"):
+                raise ValueError("Source video changed; create fresh highlights from a new analysis")
+            if (store.job_dir(job_id)/"analysis.json").is_file():
+                reused_result = store.load_analysis(job_id)
+            else:
+                parent_id = job_meta["derived_from_job_id"]
+                parent_path = store.job_dir(parent_id)/job_meta.get("parent_analysis_file", "analysis.json")
+                parent_stat = parent_path.stat()
+                if [parent_stat.st_size, parent_stat.st_mtime_ns] != job_meta.get("parent_analysis_identity"):
+                    raise ValueError("Saved analysis changed; click the highlights button again")
+                reused_result = store.seed_selection_analysis(job_id, parent_id)
+            store.update_progress(job_id, .75, JobStatus.SEGMENTING,
+                                  "Reusing saved shots; checking points without rerunning detection")
+        elif force_reanalyze and job_meta.get("reuse_saved_detection"):
+            job_meta["reuse_saved_detection"] = False
+            store._write_meta(job_id, job_meta)
+
+        # Selection-only variants can reuse the parent's completed detector
+        # output in a separate job; its source, edits and export stay intact.
+        parent_id = job_meta.get("derived_from_job_id")
+        if not fast_variant and parent_id and not (store.job_dir(job_id) / "analysis.json").exists():
+            try:
+                parent_meta = store.get_meta(parent_id)
+                parent = store.load_analysis(parent_id)
+                if (Algorithm.parse(parent_meta.get("algorithm")) is algorithm
+                        and Path(parent.source_path).resolve() == Path(source).resolve()):
+                    parent.job_id = job_id
+                    parent.selection = ShotSelection.ALL
+                    parent.pot_selection_summary = {}
+                    for shot in parent.shots:
+                        shot.included = bool(shot.evidence.pop("pots_only_base_included", shot.included))
+                        shot.manual_review_required = bool(shot.evidence.pop("pots_only_base_review_required", shot.manual_review_required))
+                        shot.evidence.pop("pots_only_manual_override", None)
+                        shot.evidence.pop("pot_confirmation", None)
+                        shot.pot_status = None
+                    store.save_analysis(parent)
+            except (OSError, ValueError):
+                logger.info("Parent analysis unavailable; running a fresh detector scan")
 
         def prog(p: float, stage: str, msg: str) -> None:
-            if auto_export:
+            check_pause()
+            if selection is not ShotSelection.ALL:
+                p *= .75
+                if stage == JobStatus.READY_FOR_REVIEW.value:
+                    stage = JobStatus.SEGMENTING.value
+                    msg = "Detection complete; checking scoring shots"
+            elif auto_export:
                 p *= 0.90
                 if stage == JobStatus.READY_FOR_REVIEW.value:
                     stage = JobStatus.SEGMENTING.value
                     msg = "Detection complete; preparing automatic export"
             store.update_progress(job_id, p, stage, msg)
 
-        result = analyzer.analyze(
-            source,
-            job_id,
-            mode=mode,
-            progress=prog,
-            resume=resume,
-            force_reanalyze=force_reanalyze,
-        )
+        if reused_result is not None:
+            result = reused_result
+        else:
+            analyzer = create_analyzer(cfg, store.job_dir(job_id), algorithm)
+            result = analyzer.analyze(
+                source, job_id, mode=mode, progress=prog, resume=resume,
+                force_reanalyze=force_reanalyze,
+            )
+            try:
+                diagnostics = json.loads((store.job_dir(job_id)/'detection_diagnostics.json').read_text('utf-8'))
+                current = store.get_meta(job_id)
+                current['scoring_gaps_unresolved'] = diagnostics.get('unresolved_scoring_gaps',[])
+                store._write_meta(job_id,current)
+            except (OSError, ValueError):
+                pass
+        if selection is not ShotSelection.ALL:
+            from snooker_ai.pot_detection.selector import PotSelector
+            result = PotSelector(cfg, store.job_dir(job_id)).apply(result, progress=lambda frac, msg:
+                store.update_progress(job_id, .75+.15*frac, JobStatus.SEGMENTING, msg), selection=selection)
+            store.save_analysis(result)
+            meta = store.get_meta(job_id)
+            meta["pot_selection_summary"] = result.pot_selection_summary
+            store._write_meta(job_id, meta)
         n_shots = len(result.shots) if result and result.shots is not None else 0
+        kept = sum(shot.included for shot in result.shots)
+        unknown = int(result.pot_selection_summary.get("unknown", 0))
         if auto_export:
             request = ExportRequest(mode=mode, output_path="highlights.mp4", export_clips=False)
             exporter = Exporter(cfg)
@@ -224,12 +329,28 @@ def _run_analysis(
                     "Creating finished video automatically", shots_detected=n_shots,
                 )
                 rendered = exporter.export(result, store.job_dir(job_id) / "export", request)
+                if not rendered.joined_path or not rendered.joined_path.is_file():
+                    raise RuntimeError("The finished video was not created. Use Continue to retry export.")
                 meta = store.get_meta(job_id)
                 meta["auto_export_ready"] = bool(rendered.joined_path and rendered.joined_path.is_file())
+                meta["export_needs_update"] = False
                 store._write_meta(job_id, meta)
-                message = f"Finished video ready: {n_shots} detected shots"
+                label = "Pots + fouls highlights" if selection is ShotSelection.POTS_AND_FOULS else "Pots-only video"
+                message = (f"{label} ready: {kept} kept from {n_shots} shots"
+                           + (f"; {unknown} shots have unconfirmed scores" if unknown else "")
+                           if selection is not ShotSelection.ALL
+                           else f"Finished video ready: {n_shots} detected shots")
             else:
-                message = "Analysis complete; no playable shots detected"
+                if selection is not ShotSelection.ALL and unknown:
+                    message = ("Scoreboard could not be read. Saved shots are preserved."
+                               if result.pot_selection_summary.get("score_readings") == 0
+                               else f"No confirmed scoring shots; {unknown} shots have unconfirmed scores")
+                    store.update_progress(job_id, 1., JobStatus.READY_FOR_REVIEW,
+                        message,
+                        shots_detected=n_shots)
+                    return
+                message = ("Analysis complete; no scoring shots detected" if selection is not ShotSelection.ALL
+                           else "Analysis complete; no playable shots detected")
             store.update_progress(
                 job_id, 1.0, JobStatus.COMPLETED, message, shots_detected=n_shots,
             )
@@ -238,14 +359,34 @@ def _run_analysis(
             job_id,
             1.0,
             JobStatus.READY_FOR_REVIEW,
-            f"Detected {n_shots} shots",
+            (f"{'Pots + fouls' if selection is ShotSelection.POTS_AND_FOULS else 'Pots only'}: {kept} kept from {n_shots} shots"
+             + (f"; {unknown} shots have unconfirmed scores" if unknown else "")
+             if selection is not ShotSelection.ALL else f"Detected {n_shots} shots"),
             shots_detected=n_shots,
         )
+    except WorkPaused:
+        meta = store.get_meta(job_id)
+        store.update_progress(job_id, float(meta.get("progress", 0)), JobStatus.PAUSED,
+                              "Paused. Saved checkpoints are preserved; use Resume to continue.",
+                              shots_detected=int(meta.get("shots_detected", 0)))
     except Exception as exc:
         logger.exception("Job %s failed", job_id)
-        store.update_progress(job_id, 0.0, JobStatus.FAILED, str(exc), error=str(exc))
+        meta = store.get_meta(job_id)
+        store.update_progress(
+            job_id, min(.99, float(meta.get("progress", 0))), JobStatus.FAILED,
+            "Processing stopped. Saved work is preserved; use Continue to retry.",
+            error=str(exc), shots_detected=int(meta.get("shots_detected", 0)),
+        )
     finally:
+        current_control.reset(token)
+        lease.release()
         lock.release()
+
+
+def _job_busy(store: JobStore, job_id: str) -> bool:
+    return (_locks.setdefault(job_id, threading.Lock()).locked()
+            or JobLease.is_running(store.job_dir(job_id), ".queue.lock")
+            or JobLease.is_running(store.job_dir(job_id)))
 
 
 def create_app(config: Optional[Config] = None) -> FastAPI:
@@ -254,11 +395,46 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
     cfg.ensure_dirs()
     store = JobStore(cfg)
 
+    def run_queued(*args):
+        saved = store.get_meta(args[0]).get("resume_export")
+        if saved and not args[4]:
+            asyncio.run(perform_export(args[0], ExportBody(**saved), from_queue=True))
+        else:
+            _run_analysis(*args)
+    queue = MatchQueue(cfg, run_queued)
+    shorts = ShortsManager(cfg, store)
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        await asyncio.to_thread(queue.start)
+        try:
+            yield
+        finally:
+            await asyncio.to_thread(shorts.close)
+            await asyncio.to_thread(queue.close)
+
     app = FastAPI(
         title="Snooker AI API",
         version="0.1.0",
         description="Automatic snooker shot detection and video editing",
+        lifespan=lifespan,
     )
+    app.state.match_queue = queue
+    app.state.shorts_manager = shorts
+    projects = install_project_routes(app, store, _locks)
+
+    def enqueue(job_id, source, mode, resume, force=False, auto_export=True):
+        if not queue.submit(job_id, source, mode, resume, force, auto_export):
+            raise HTTPException(409, f"Job {job_id} is already queued or processing")
+
+    @app.get("/api/queue")
+    async def queue_status() -> dict[str, Any]:
+        return queue.snapshot()
+
+    @app.put("/api/queue")
+    async def queue_settings(body: QueueSettingsBody) -> dict[str, Any]:
+        queue.set_processing_order(body.processing_order)
+        return queue.snapshot()
     origins = cfg.get("api.cors_origins", ["*"])
     app.add_middleware(
         CORSMiddleware,
@@ -285,40 +461,34 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
 
     @app.post("/api/upload")
     async def upload(file: UploadFile = File(...)) -> dict[str, Any]:
-        max_gb = float(cfg.get("api.max_upload_gb", 50.0))
-        suffix = Path(file.filename or "video.mp4").suffix or ".mp4"
-        stem = Path(file.filename or "video").stem
-        safe_stem = "".join(c if c.isalnum() or c in "-_" else "_" for c in stem)[:80]
-        dest = (
-            store.uploads
-            / f"{time.strftime('%Y%m%d-%H%M%S')}_{uuid.uuid4().hex[:8]}_{safe_stem}{suffix}"
+        return await asyncio.to_thread(
+            save_upload, file, store.uploads,
+            float(cfg.get("api.max_upload_gb", 50.0)),
+            float(cfg.get("api.upload_reserve_mb", 256)),
         )
-        # stream to disk
-        size = 0
-        with open(dest, "wb") as out:
-            while True:
-                chunk = await file.read(1024 * 1024)
-                if not chunk:
-                    break
-                size += len(chunk)
-                if size > max_gb * (1024**3):
-                    out.close()
-                    dest.unlink(missing_ok=True)
-                    raise HTTPException(413, f"File exceeds {max_gb} GB limit")
-                out.write(chunk)
-        return {"path": str(dest.resolve()), "filename": file.filename, "size": size}
 
     @app.get("/api/algorithms")
     async def get_algorithms() -> dict[str, Any]:
         return {"algorithms": algorithm_capabilities(cfg)}
 
+    @app.get("/api/shot-selections")
+    async def get_shot_selections() -> dict[str, Any]:
+        return {"selections": [
+            {"id": "all", "label": "All shots", "available": True},
+            {"id": "pots_only", "label": "Potted shots only", "available": True,
+             "reason": "Confirmed pots plus each identified frame's opening and final shot"},
+            {"id": "pots_and_fouls", "label": "Pots + fouls highlights", "available": True,
+             "reason": "Pots, fouls and points increases plus each identified frame's opening and final shot"},
+        ]}
+
     @app.get("/api/capcut")
     async def capcut_capability() -> dict[str, Any]:
         try:
-            installation = find_capcut(cfg)
+            installation = await asyncio.to_thread(find_capcut, cfg)
         except CapCutUnavailable as exc:
             return {"available": False, "reason": str(exc)}
-        return {"available": True, "version": installation.version}
+        return {"available": True, "version": installation.version,
+                "executable": str(installation.executable), "projects_dir": str(installation.projects_dir)}
 
     def require_algorithm(algorithm: Algorithm) -> None:
         if algorithm is Algorithm.CLASSIC:
@@ -330,7 +500,7 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
             raise HTTPException(409, capability.get("reason") or "DL Algo is not ready")
 
     @app.post("/api/jobs")
-    async def create_job(body: AnalyzeBody, background: BackgroundTasks) -> dict[str, Any]:
+    async def create_job(body: AnalyzeBody) -> dict[str, Any]:
         if not body.source_path and not body.job_id:
             raise HTTPException(400, "source_path required")
         existing_meta = None
@@ -344,12 +514,25 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
             raise HTTPException(400, f"source not found: {source}")
         mode = EditMode.from_string(body.mode)
         algorithm = body.algorithm or Algorithm.parse((existing_meta or {}).get("algorithm"))
+        selection = body.selection or ShotSelection((existing_meta or {}).get("selection", "all"))
+        if selection is not ShotSelection.ALL and algorithm is not Algorithm.CLASSIC:
+            raise HTTPException(400, "Potted shots only uses the current algorithm")
         require_algorithm(algorithm)
         switched_algorithm = (
             existing_meta is not None
             and algorithm != Algorithm.parse(existing_meta.get("algorithm"))
         )
-        if body.job_id and not switched_algorithm:
+        switched_selection = existing_meta is not None and selection.value != existing_meta.get("selection", "all")
+        separate_job = switched_algorithm or switched_selection
+        if existing_meta and body.submission_token and existing_meta.get("submission_token") == body.submission_token:
+            if (Path(source).resolve() != Path(existing_meta["source_path"]).resolve()
+                    or separate_job or mode.value != existing_meta.get("mode", "strict")
+                    or body.auto_export != existing_meta.get("auto_export", True)):
+                raise HTTPException(409, "This submission token already belongs to a different request")
+            if (existing_meta["status"] != "pending" or _job_busy(store, body.job_id)
+                    or (store.job_dir(body.job_id) / "queued.json").exists()):
+                return {"job_id": body.job_id, "status": existing_meta["status"]}
+        if body.job_id and not separate_job:
             job_id = body.job_id
             job_dir = store.job_dir(job_id)
             job_dir.mkdir(parents=True, exist_ok=True)
@@ -363,6 +546,9 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
                         "source_path": str(Path(source).resolve()),
                         "mode": mode.value,
                         "algorithm": algorithm.value,
+                        "selection": selection.value,
+                        "created_at": time.time(),
+                        "source_fingerprint": store.source_fingerprint(source),
                         "status": JobStatus.PENDING.value,
                         "progress": 0.0,
                         "stage": "pending",
@@ -370,25 +556,30 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
                     },
                 )
         else:
-            job_id = store.create(source, mode=mode.value, algorithm=algorithm)
+            job_id = store.create(source, mode=mode.value, algorithm=algorithm, selection=selection)
+        if _job_busy(store, job_id):
+            raise HTTPException(409, f"Job {job_id} is already running")
         meta = store.get_meta(job_id)
-        if switched_algorithm:
+        if separate_job:
             meta["derived_from_job_id"] = body.job_id
         meta["auto_export"] = body.auto_export
+        if body.submission_token:
+            meta["submission_token"] = body.submission_token
         if body.auto_export:
             meta["auto_export_ready"] = False
         store._write_meta(job_id, meta)
-        background.add_task(_run_analysis, job_id, source, mode, body.resume, False, cfg, body.auto_export)
+        store.update_progress(job_id, float(meta.get("progress", 0)), JobStatus.PENDING, "Queued for processing")
+        enqueue(job_id, source, mode, body.resume, auto_export=body.auto_export)
         return {
             "job_id": job_id, "status": "started", "mode": mode.value,
             "algorithm": algorithm.value,
-            "derived_from_job_id": body.job_id if switched_algorithm else None,
+            "selection": selection.value,
+            "derived_from_job_id": body.job_id if separate_job else None,
         }
 
     @app.post("/api/jobs/{job_id}/restart")
     async def restart_job(
         job_id: str,
-        background: BackgroundTasks,
         body: Optional[RestartBody] = None,
     ) -> dict[str, Any]:
         try:
@@ -403,20 +594,25 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         mode_str = (body.mode if body and body.mode else None) or meta.get("mode", "strict")
         mode = EditMode.from_string(mode_str)
         algorithm = (body.algorithm if body else None) or Algorithm.parse(meta.get("algorithm"))
+        selection = (body.selection if body else None) or ShotSelection(meta.get("selection", "all"))
+        if selection is not ShotSelection.ALL and algorithm is not Algorithm.CLASSIC:
+            raise HTTPException(400, "Potted shots only uses the current algorithm")
         require_algorithm(algorithm)
         switched_algorithm = algorithm != Algorithm.parse(meta.get("algorithm"))
+        separate_job = switched_algorithm or selection.value != meta.get("selection", "all")
         previous_job_id = job_id
-        if not switched_algorithm:
-            lock = _locks.setdefault(job_id, threading.Lock())
-            if lock.locked():
+        if not separate_job:
+            if _job_busy(store, job_id):
                 raise HTTPException(409, f"Job {job_id} is already running")
         force = body.force if body is not None else True
+        if separate_job and not switched_algorithm and (body is None or "force" not in body.model_fields_set):
+            force = False
         auto_export = (
             body.auto_export if body and body.auto_export is not None
             else bool(meta.get("auto_export", True))
         )
-        if switched_algorithm:
-            job_id = store.create(source, mode=mode.value, algorithm=algorithm)
+        if separate_job:
+            job_id = store.create(source, mode=mode.value, algorithm=algorithm, selection=selection)
             meta = store.get_meta(job_id)
             meta["derived_from_job_id"] = previous_job_id
         meta["auto_export"] = auto_export
@@ -428,22 +624,141 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
             job_id,
             0.01,
             JobStatus.ANALYZING,
-            "Starting separate analysis..." if switched_algorithm
+            "Starting separate analysis..." if separate_job
             else "Restarting analysis from last valid checkpoint...",
             error=None,
         )
-        background.add_task(
-            _run_analysis, job_id, source, mode, True, force, cfg, auto_export
-        )
+        enqueue(job_id, source, mode, True, force, auto_export)
         return {
             "job_id": job_id,
-            "status": "started" if switched_algorithm else "restarted",
+            "status": "started" if separate_job else "restarted",
             "mode": mode.value,
             "algorithm": algorithm.value,
-            "derived_from_job_id": previous_job_id if switched_algorithm else None,
-            "message": "Starting separate analysis" if switched_algorithm
+            "selection": selection.value,
+            "derived_from_job_id": previous_job_id if separate_job else None,
+            "message": "Starting separate analysis" if separate_job
             else "Restarting analysis from last checkpoint",
         }
+
+    @app.post("/api/jobs/{job_id}/points-highlights")
+    async def points_highlights(job_id: str) -> dict[str, Any]:
+        return await create_saved_version(job_id, ShotSelection.POTS_AND_FOULS)
+
+    @app.post("/api/jobs/{job_id}/versions/{selection}")
+    async def create_highlight_version(job_id: str, selection: ShotSelection) -> dict[str, Any]:
+        return await create_saved_version(job_id, selection)
+
+    @app.post("/api/jobs/{job_id}/recheck-scores")
+    async def recheck_scores(job_id: str) -> dict[str, Any]:
+        try:
+            selection = ShotSelection(store.get_meta(job_id).get('selection', 'all'))
+        except FileNotFoundError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        if selection is ShotSelection.ALL:
+            raise HTTPException(400, "Create a scoring version before rechecking scores")
+        return await create_saved_version(job_id, selection, refresh_scores=True)
+
+    async def create_saved_version(job_id: str, selection: ShotSelection,
+                                   refresh_scores: bool = False) -> dict[str, Any]:
+        try:
+            parent = store.get_meta(job_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        if Algorithm.parse(parent.get("algorithm")) is not Algorithm.CLASSIC:
+            raise HTTPException(400, "Highlight versions use saved results from the current algorithm")
+        if parent.get("status") not in {JobStatus.COMPLETED.value, JobStatus.READY_FOR_REVIEW.value}:
+            raise HTTPException(409, "Wait until this video's analysis has finished")
+        if _job_busy(store, job_id):
+            raise HTTPException(409, "This video is still processing")
+        analysis_path = store.job_dir(job_id)/"analysis.json"
+        if not analysis_path.is_file():
+            analysis_path = store.job_dir(job_id)/"timeline.json"
+        if not analysis_path.is_file():
+            raise HTTPException(409, "No saved shot detection is available for this video")
+        try:
+            fingerprint = store.validate_saved_source(job_id)
+        except (OSError, ValueError, KeyError) as exc:
+            raise HTTPException(409, str(exc)) from exc
+        from snooker_ai.pot_detection.selector import SELECTION_POLICY
+        current_selection = selection is ShotSelection.ALL or (
+            parent.get('pot_selection_summary', {}).get('policy') == SELECTION_POLICY)
+        if (not refresh_scores and current_selection and parent.get("selection", "all") == selection.value
+                and (store.job_dir(job_id)/"export"/"highlights.mp4").is_file()
+                and parent.get("auto_export_ready") is not False and not parent.get("export_needs_update")):
+            return {"job_id": job_id, "status": "ready",
+                    "download_url": f"/api/jobs/{job_id}/download/highlights"}
+        stat = analysis_path.stat()
+        identity = [stat.st_size, stat.st_mtime_ns]
+        templates = Path(__file__).resolve().parents[2]/"snooker_ai"/"pot_detection"/"assets"/"score_digits.npz"
+        identity_payload = {
+            "version": 1, "parent": job_id, "analysis": identity, "source": fingerprint,
+            "export": cfg.get("export", {}),
+        }
+        if selection is not ShotSelection.ALL:
+            identity_payload.update(scores=cfg.get("pot_selection", {}),
+                                    selection_policy=SELECTION_POLICY,
+                                    templates=hashlib.sha256(templates.read_bytes()).hexdigest())
+        if selection is not ShotSelection.POTS_AND_FOULS:
+            identity_payload["selection"] = selection.value
+        if refresh_scores:
+            identity_payload["score_recheck"] = True
+        key = hashlib.sha256(json.dumps(identity_payload, sort_keys=True, default=str).encode()).hexdigest()
+        key_field = "points_variant_key" if selection is ShotSelection.POTS_AND_FOULS else "selection_variant_key"
+        existing = next((meta for meta in store.list_jobs() if meta.get(key_field) == key), None)
+        if existing is not None:
+            variant_id = existing["job_id"]
+            if (existing.get("status") == JobStatus.COMPLETED.value
+                    and existing.get("auto_export_ready")
+                    and not existing.get("export_needs_update")
+                    and (store.job_dir(variant_id)/"export"/"highlights.mp4").is_file()):
+                return {"job_id": variant_id, "status": "ready",
+                        "download_url": f"/api/jobs/{variant_id}/download/highlights"}
+            if _job_busy(store, variant_id):
+                return {"job_id": variant_id, "status": "running"}
+            meta = existing
+        else:
+            variant_id = store.create(fingerprint["path"], mode=parent.get("mode", "strict"),
+                                      selection=selection)
+            meta = store.get_meta(variant_id)
+            meta.update(derived_from_job_id=job_id, reuse_saved_detection=True,
+                        parent_analysis_identity=identity, parent_analysis_file=analysis_path.name,
+                        **{key_field: key})
+            meta['scoring_gaps_unresolved'] = parent.get('scoring_gaps_unresolved',[])
+        meta.update(auto_export=True, auto_export_ready=False)
+        store._write_meta(variant_id, meta)
+        store.update_progress(variant_id, min(.9, float(meta.get("progress", 0))), JobStatus.PENDING,
+                              f"Creating {selection.value.replace('_', ' ')} highlights from saved detection")
+        enqueue(variant_id, fingerprint["path"], EditMode.from_string(meta.get("mode", "strict")), True)
+        return {"job_id": variant_id, "status": "started", "derived_from_job_id": job_id}
+
+    @app.post("/api/jobs/{job_id}/continue")
+    async def continue_job(job_id: str) -> dict[str, Any]:
+        try:
+            meta = store.get_meta(job_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        if _job_busy(store, job_id):
+            raise HTTPException(409, f"Job {job_id} is already running")
+        source = meta.get("source_path")
+        if not source or not Path(source).is_file():
+            raise HTTPException(400, f"Source video not found: {source}")
+        algorithm = Algorithm.parse(meta.get("algorithm"))
+        require_algorithm(algorithm)
+        mode = EditMode.from_string(meta.get("mode", "strict"))
+        auto_export = bool(meta.get("auto_export", True))
+        if not meta.get("resume_export") or meta["resume_export"].get("export_joined"):
+            meta["auto_export_ready"] = False
+        store._write_meta(job_id, meta)
+        store.update_progress(job_id, min(.99, float(meta.get("progress", 0))),
+                              JobStatus.PENDING, "Continuing from last saved checkpoint", error=None)
+        waiting_path = store.job_dir(job_id) / "queued.json"
+        if waiting_path.is_file():
+            waiting = json.loads(waiting_path.read_text("utf-8"))
+            enqueue(job_id, source, EditMode.from_string(waiting["mode"]), waiting["resume"],
+                    waiting["force"], waiting["auto_export"])
+        else:
+            enqueue(job_id, source, mode, True, auto_export=auto_export)
+        return {"job_id": job_id, "status": "continued", "message": "Continuing from last saved checkpoint"}
 
     @app.post("/api/preprocess")
     async def preprocess_video(body: PreprocessBody) -> dict[str, Any]:
@@ -470,6 +785,9 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
             logger.exception("Pre-analysis edit failed for %s", source)
             raise HTTPException(500, f"Could not create cleaned video: {exc}") from exc
         metadata = probe_video(rendered)
+        from snooker_ai.utils.persistence import atomic_text
+        atomic_text(rendered.with_suffix(rendered.suffix + ".source.json"),
+                    json.dumps({"source_path": str(source)}))
         return {
             "path": str(rendered),
             "duration": metadata.duration,
@@ -479,23 +797,69 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
 
     @app.get("/api/jobs")
     async def list_jobs() -> list[dict[str, Any]]:
-        return [with_download(meta) for meta in store.list_jobs()]
+        return [with_download(meta) for meta in projects.annotate(store.list_jobs())]
 
     def with_download(meta: dict[str, Any]) -> dict[str, Any]:
         job_id = meta["job_id"]
+        running = _job_busy(store, job_id)
+        queue_state = queue.job_state(job_id)
+        if meta.get("status") in _ACTIVE_STATUSES and not running:
+            guard = _locks.setdefault(job_id, threading.Lock())
+            if guard.acquire(blocking=False):
+                queued_lease = JobLease(store.job_dir(job_id), ".queue.lock")
+                processing_lease = JobLease(store.job_dir(job_id))
+                try:
+                    if queued_lease.acquire() and processing_lease.acquire():
+                        meta = store.get_meta(job_id)
+                        if meta.get("status") in _ACTIVE_STATUSES:
+                            store.update_progress(
+                                job_id, min(.99, float(meta.get("progress", 0))), JobStatus.INTERRUPTED,
+                                "Processing was interrupted. Use Continue to resume saved work.",
+                                error="The processing worker stopped before completion.",
+                                shots_detected=int(meta.get("shots_detected", 0)),
+                            )
+                            meta = store.get_meta(job_id)
+                finally:
+                    processing_lease.release()
+                    queued_lease.release()
+                    guard.release()
+        checkpoint = {}
+        try:
+            checkpoint = json.loads((store.job_dir(job_id) / "checkpoint.json").read_text("utf-8"))
+        except (OSError, ValueError):
+            pass
         available = (
             meta.get("status") == JobStatus.COMPLETED.value
             and meta.get("auto_export_ready") is not False
+            and not meta.get("export_needs_update")
             and (store.job_dir(job_id) / "export" / "highlights.mp4").is_file()
         )
-        return {**meta, "download_url": f"/api/jobs/{job_id}/download/highlights" if available else None}
+        timeline_revision = None
+        for name in ("timeline.json", "analysis.json"):
+            try:
+                snapshot = (store.job_dir(job_id) / name).stat()
+                timeline_revision = f"{snapshot.st_mtime_ns}:{snapshot.st_size}"
+                break
+            except OSError:
+                continue
+        saved = timeline_revision is not None
+        can_points = (not running and saved and Algorithm.parse(meta.get("algorithm")) is Algorithm.CLASSIC
+                      and meta.get("status") in {JobStatus.COMPLETED.value, JobStatus.READY_FOR_REVIEW.value})
+        return {**meta, **queue_state, "running": running, "can_continue": not running,
+                "pause_requested": meta.get("status") in _ACTIVE_STATUSES and WorkControl(store.job_dir(job_id)).requested(),
+                "has_saved_detection": saved, "can_create_points": can_points, "can_create_variants": can_points,
+                "timeline_revision": timeline_revision,
+                "checkpoint": checkpoint,
+                "download_url": f"/api/jobs/{job_id}/download/highlights" if available else None}
 
     @app.get("/api/jobs/{job_id}")
     async def get_job(job_id: str) -> dict[str, Any]:
         try:
-            return store.get_meta(job_id)
+            return with_download(projects.info(job_id) or store.get_meta(job_id))
         except FileNotFoundError as exc:
             raise HTTPException(404, str(exc)) from exc
+
+    install_work_routes(app, store, queue, shorts, with_download, _job_busy, _ACTIVE_STATUSES)
 
     @app.get("/api/jobs/{job_id}/progress")
     async def get_progress(job_id: str) -> dict[str, Any]:
@@ -516,6 +880,8 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
                 return {
                     "job_id": job_id,
                     "mode": timeline.get("mode", "strict"),
+                    "selection": timeline.get("selection", "all"),
+                    "pot_selection_summary": timeline.get("pot_selection_summary", {}),
                     "original_duration": timeline.get("original_duration", 0.0),
                     "edited_duration": timeline.get("edited_duration", 0.0),
                     "shots": timeline.get("shots", []),
@@ -529,6 +895,8 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         return {
             "job_id": job_id,
             "mode": result.mode.value,
+            "selection": result.selection.value,
+            "pot_selection_summary": result.pot_selection_summary,
             "original_duration": result.original_duration,
             "edited_duration": result.edited_duration,
             "shots": [s.model_dump() for s in result.shots],
@@ -541,10 +909,39 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
             raise HTTPException(404, "timeline not found")
         return JSONResponse(content=json.loads(path.read_text(encoding="utf-8")))
 
+    def edit_review(job_id: str, operation: Callable[[], Any]) -> Any:
+        # Another tab or server process must not change the snapshot being
+        # analyzed/exported. Use the same OS lease as those workers.
+        store.get_meta(job_id)
+        lock = _locks.setdefault(job_id, threading.Lock())
+        if _job_busy(store, job_id) or not lock.acquire(blocking=False):
+            raise HTTPException(409, "This video is processing. Wait for it to finish before editing shots.")
+        lease = JobLease(store.job_dir(job_id))
+        if not lease.acquire():
+            lock.release()
+            raise HTTPException(409, "This video is processing. Wait for it to finish before editing shots.")
+        try:
+            return operation()
+        finally:
+            lease.release()
+            lock.release()
+
+    install_shorts_routes(app, shorts, edit_review, _open_folder)
+
+    @app.post('/api/jobs/{job_id}/trim-ends')
+    async def trim_saved_shot_ends(job_id: str, body: EndTrimBody) -> dict[str, Any]:
+        try:
+            return await asyncio.to_thread(edit_review, job_id,
+                lambda: store.trim_ends(job_id, **body.model_dump()))
+        except (FileNotFoundError, KeyError) as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
     @app.patch("/api/jobs/{job_id}/shots/{shot_id}")
     async def patch_shot(job_id: str, shot_id: int, body: ShotUpdate) -> dict[str, Any]:
         try:
-            s = store.update_shot(job_id, shot_id, body)
+            s = edit_review(job_id, lambda: store.update_shot(job_id, shot_id, body))
         except FileNotFoundError as exc:
             raise HTTPException(404, str(exc)) from exc
         except KeyError as exc:
@@ -554,7 +951,7 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
     @app.delete("/api/jobs/{job_id}/shots/{shot_id}")
     async def remove_shot(job_id: str, shot_id: int) -> dict[str, str]:
         try:
-            store.delete_shot(job_id, shot_id)
+            edit_review(job_id, lambda: store.delete_shot(job_id, shot_id))
         except FileNotFoundError as exc:
             raise HTTPException(404, str(exc)) from exc
         return {"status": "deleted", "shot_id": str(shot_id)}
@@ -577,7 +974,7 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
             included=True,
         )
         try:
-            s = store.add_shot(job_id, shot)
+            s = edit_review(job_id, lambda: store.add_shot(job_id, shot))
         except FileNotFoundError as exc:
             raise HTTPException(404, str(exc)) from exc
         return s.model_dump()
@@ -585,7 +982,7 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
     @app.post("/api/jobs/{job_id}/shots/merge")
     async def merge_shots(job_id: str, body: MergeShotsBody) -> dict[str, Any]:
         try:
-            s = store.merge_shots(job_id, body.shot_ids)
+            s = edit_review(job_id, lambda: store.merge_shots(job_id, body.shot_ids))
         except FileNotFoundError as exc:
             raise HTTPException(404, str(exc)) from exc
         except KeyError as exc:
@@ -597,7 +994,7 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
     @app.post("/api/jobs/{job_id}/shots/{shot_id}/split")
     async def split_shot(job_id: str, shot_id: int, body: SplitShotBody) -> dict[str, Any]:
         try:
-            shots = store.split_shot(job_id, shot_id, body.at_time)
+            shots = edit_review(job_id, lambda: store.split_shot(job_id, shot_id, body.at_time))
         except FileNotFoundError as exc:
             raise HTTPException(404, str(exc)) from exc
         except KeyError as exc:
@@ -608,12 +1005,26 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
 
     @app.post("/api/jobs/{job_id}/export")
     async def export_job(job_id: str, body: ExportBody) -> dict[str, Any]:
+        return await perform_export(job_id, body)
+
+    async def perform_export(job_id: str, body: ExportBody, from_queue: bool = False) -> dict[str, Any]:
         if not body.export_clips and not body.export_joined:
             raise HTTPException(400, "Select combined video, individual clips, or both")
         lock = _locks.setdefault(job_id, threading.Lock())
+        if not from_queue and JobLease.is_running(store.job_dir(job_id), ".queue.lock"):
+            raise HTTPException(409, f"Job {job_id} is queued or processing")
         if not lock.acquire(blocking=False):
             raise HTTPException(409, f"Job {job_id} is already processing")
+        lease = JobLease(store.job_dir(job_id))
+        if (not from_queue and JobLease.is_running(store.job_dir(job_id), ".queue.lock")) or not lease.acquire():
+            lock.release()
+            raise HTTPException(409, f"Job {job_id} is already processing")
+        control = WorkControl(store.job_dir(job_id))
+        if not from_queue:
+            control.clear()
+        token = current_control.set(control)
         try:
+            check_pause()
             try:
                 result = store.load_analysis(job_id)
             except FileNotFoundError as exc:
@@ -639,6 +1050,9 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
                 min_importance=body.min_importance,
             )
             n_shots = len(result.shots) if result and result.shots is not None else 0
+            meta = store.get_meta(job_id)
+            meta["resume_export"] = body.model_dump()
+            store._write_meta(job_id, meta)
             store.update_progress(
                 job_id,
                 0.1,
@@ -649,11 +1063,17 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
             try:
                 er = await asyncio.to_thread(Exporter(cfg).export, result, out_dir, req)
             except Exception as exc:
-                store.update_progress(job_id, 0.0, JobStatus.FAILED, str(exc), error=str(exc))
+                current = store.get_meta(job_id)
+                store.update_progress(job_id, current.get("progress", 0), JobStatus.FAILED,
+                                      "Export stopped. Use Continue to retry saved work.", error=str(exc))
                 raise HTTPException(500, str(exc)) from exc
             clip_paths = er.clip_paths if er and er.clip_paths is not None else []
             meta = store.get_meta(job_id)
-            meta["auto_export_ready"] = bool(er.joined_path)
+            meta.pop("resume_export", None)
+            if body.export_joined:
+                meta["auto_export_ready"] = bool(er.joined_path)
+            if er.joined_path:
+                meta["export_needs_update"] = False
             store._write_meta(job_id, meta)
             store.update_progress(
                 job_id,
@@ -675,7 +1095,18 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
                 "metadata": str(er.metadata_path) if er.metadata_path else None,
                 "training_labels": str(er.training_labels_path) if er.training_labels_path else None,
             }
+        except WorkPaused:
+            meta = store.get_meta(job_id)
+            if body.export_joined:
+                meta["auto_export_ready"] = False
+            store._write_meta(job_id, meta)
+            store.update_progress(job_id, float(meta.get("progress", 0)), JobStatus.PAUSED,
+                                  "Export paused. Resume to finish using the saved export settings.",
+                                  shots_detected=int(meta.get("shots_detected", 0)))
+            return {"status": "paused"}
         finally:
+            current_control.reset(token)
+            lease.release()
             lock.release()
 
     @app.post("/api/jobs/{job_id}/open-capcut")
@@ -685,16 +1116,22 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         if origin and origin.rstrip("/") != str(request.base_url).rstrip("/"):
             raise HTTPException(403, "Open in CapCut must be requested from Snooker AI.")
         lock = _locks.setdefault(job_id, threading.Lock())
-        if not lock.acquire(blocking=False):
+        if _job_busy(store, job_id) or not lock.acquire(blocking=False):
             raise HTTPException(409, f"Job {job_id} is already processing")
+        capcut_lease = JobLease(store.job_dir(job_id), ".capcut.lock")
         try:
+            if not capcut_lease.acquire():
+                raise HTTPException(409, "This project is being opened in CapCut or deleted")
             try:
-                result = await asyncio.to_thread(store.load_analysis, job_id)
+                result = await asyncio.to_thread(store.load_selection_analysis, job_id)
             except FileNotFoundError as exc:
                 raise HTTPException(404, str(exc)) from exc
             try:
-                installation = find_capcut(cfg)
-                project = await asyncio.to_thread(create_capcut_project, result, cfg, installation)
+                installation = await asyncio.to_thread(find_capcut, cfg)
+                info = projects.info(job_id) or {}
+                name = info.get("display_name")
+                args = (result, cfg, installation, name) if name else (result, cfg, installation)
+                project = await asyncio.to_thread(create_capcut_project, *args)
             except CapCutUnavailable as exc:
                 raise HTTPException(409, str(exc)) from exc
             except ValueError as exc:
@@ -719,6 +1156,7 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
                 message = "Project created; start CapCut manually. " + message
             return {**project, "launched": launched, "launch_error": launch_error, "message": message}
         finally:
+            capcut_lease.release()
             lock.release()
 
     @app.post("/api/jobs/{job_id}/open-clips-folder")
@@ -786,7 +1224,10 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         path = mapping.get(kind)
         if kind == "highlights":
             try:
-                if store.get_meta(job_id).get("auto_export_ready") is False:
+                meta = store.get_meta(job_id)
+                if meta.get("export_needs_update"):
+                    raise HTTPException(409, "Edits are saved. Export video to update your highlights.")
+                if meta.get("auto_export_ready") is False:
                     raise HTTPException(404, "No finished video for the current analysis")
             except FileNotFoundError:
                 pass
@@ -841,4 +1282,6 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
 
 
 # Module-level app for uvicorn apps.api.main:app
-app = create_app()
+# Embedded Android starts the factory with absolute private-storage paths.
+# Importing the module there must not first create a default app rooted at /.
+app = None if os.environ.get("SNOOKER_EMBEDDED") == "1" else create_app()

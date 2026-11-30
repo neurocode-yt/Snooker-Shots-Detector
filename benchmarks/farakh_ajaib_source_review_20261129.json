@@ -1,0 +1,530 @@
+{
+  "name": "Un-Nooh vs Farakh Ajaib source review of missed strokes",
+  "source_reviewed": true,
+  "selection": "pots_and_fouls",
+  "parent_job_id": "20261128-234952-eb2995c0",
+  "source_duration_seconds": 9432.234667,
+  "source_size_bytes": 1694768951,
+  "source_sha256": "114719209e26072cb2e98e34ae1fb7db2bb1360f8f93c04a09858b038db1d7f2",
+  "parent_analysis_sha256": "09cfcc22eee11dbb2fcd42c9a56483717e33012365b55251a472d155ed32f6bc",
+  "additions": [
+    {
+      "review_id": "contact-523.40",
+      "contact_interval": [
+        523.4,
+        523.48
+      ],
+      "clip": [
+        521.4,
+        526.72
+      ],
+      "status": "pot",
+      "included": true,
+      "points": 6,
+      "ball": "pink",
+      "score_update_time": 528.52,
+      "reason": "The white leaves the tip in the side view. The pink travels away and the score rises by six."
+    },
+    {
+      "review_id": "contact-587.64",
+      "contact_interval": [
+        587.64,
+        587.72
+      ],
+      "clip": [
+        585.64,
+        590.0
+      ],
+      "status": "pot",
+      "included": true,
+      "points": 1,
+      "ball": "red",
+      "score_update_time": 590.52,
+      "reason": "The white moves from rest in the close-up and sends a red into the near middle pocket."
+    },
+    {
+      "review_id": "contact-676.44",
+      "contact_interval": [
+        676.44,
+        676.56
+      ],
+      "clip": [
+        674.44,
+        679.52
+      ],
+      "status": "pot",
+      "included": true,
+      "points": 2,
+      "ball": "yellow",
+      "score_update_time": 684.52,
+      "reason": "The white leaves the tip at the switch from overhead to a side view. The yellow drops in the far middle pocket."
+    },
+    {
+      "review_id": "contact-1314.44",
+      "contact_interval": [
+        1314.44,
+        1314.52
+      ],
+      "clip": [
+        1312.44,
+        1319.48
+      ],
+      "status": "pot",
+      "included": true,
+      "points": 1,
+      "ball": "red",
+      "score_update_time": 1323.0,
+      "reason": "The overhead view shows the white move out of the cluster as the red travels to the near left corner."
+    },
+    {
+      "review_id": "contact-1584.52",
+      "contact_interval": [
+        1584.52,
+        1584.56
+      ],
+      "clip": [
+        1582.52,
+        1588.0
+      ],
+      "status": "pot",
+      "included": true,
+      "points": 7,
+      "ball": "black",
+      "score_update_time": 1588.0,
+      "reason": "The white departs in the last clear side frames. The black rolls toward the near left corner after the dissolve."
+    },
+    {
+      "review_id": "contact-1605.72",
+      "contact_interval": [
+        1605.72,
+        1605.8
+      ],
+      "clip": [
+        1603.72,
+        1611.04
+      ],
+      "status": "pot",
+      "included": true,
+      "points": 1,
+      "ball": "red",
+      "score_update_time": 1613.52,
+      "reason": "Using the rest, Ajaib takes a red into the near middle pocket in the side view."
+    },
+    {
+      "review_id": "contact-2308.60",
+      "contact_interval": [
+        2308.6,
+        2308.68
+      ],
+      "clip": [
+        2306.6,
+        2316.4
+      ],
+      "status": "foul",
+      "included": true,
+      "points": 4,
+      "ball": null,
+      "score_update_time": 2323.0,
+      "reason": "The white launches just after the overhead view returns. The referee handles the table after the roll and the opponent receives four."
+    },
+    {
+      "review_id": "contact-2363.04",
+      "contact_interval": [
+        2363.04,
+        2363.16
+      ],
+      "clip": [
+        2361.04,
+        2366.3
+      ],
+      "status": "pot",
+      "included": true,
+      "points": 7,
+      "ball": "black",
+      "score_update_time": 2366.52,
+      "reason": "The white is already traveling in the first clear overhead frames and the black drops in the near left corner."
+    },
+    {
+      "review_id": "contact-2446.76",
+      "contact_interval": [
+        2446.76,
+        2446.84
+      ],
+      "clip": [
+        2444.76,
+        2449.52
+      ],
+      "status": "pot",
+      "included": true,
+      "points": 7,
+      "ball": "black",
+      "score_update_time": 2449.52,
+      "reason": "The first clean overhead frames show the white leave a brief rest and the black travel to the near left corner."
+    },
+    {
+      "review_id": "contact-2834.40",
+      "contact_interval": [
+        2834.4,
+        2834.48
+      ],
+      "clip": [
+        2832.4,
+        2837.76
+      ],
+      "status": "pot",
+      "included": true,
+      "points": 1,
+      "ball": "red",
+      "score_update_time": 2838.0,
+      "reason": "Just after the dissolve, the white launches diagonally and a red at the baulk end drops."
+    },
+    {
+      "review_id": "contact-3640.92",
+      "contact_interval": [
+        3640.92,
+        3641.04
+      ],
+      "clip": [
+        3638.92,
+        3643.8
+      ],
+      "status": "pot",
+      "included": true,
+      "points": 7,
+      "ball": "black",
+      "score_update_time": 3644.0,
+      "reason": "The white leaves the bridge around the dissolve and sends the black into the near left corner."
+    },
+    {
+      "review_id": "contact-3661.48",
+      "contact_interval": [
+        3661.48,
+        3661.6
+      ],
+      "clip": [
+        3659.48,
+        3665.0
+      ],
+      "status": "pot",
+      "included": true,
+      "points": 5,
+      "ball": "blue",
+      "score_update_time": 3665.0,
+      "reason": "The white launches from a stationary overhead position and the blue goes into the left middle pocket."
+    },
+    {
+      "review_id": "contact-3697.16",
+      "contact_interval": [
+        3697.16,
+        3697.24
+      ],
+      "clip": [
+        3695.16,
+        3702.52
+      ],
+      "status": "pot",
+      "included": true,
+      "points": 5,
+      "ball": "blue",
+      "score_update_time": 3702.52,
+      "reason": "After the switch to overhead the white leaves the tip and the blue travels into the far right corner."
+    },
+    {
+      "review_id": "contact-5080.80",
+      "contact_interval": [
+        5080.8,
+        5080.88
+      ],
+      "clip": [
+        5078.8,
+        5084.8
+      ],
+      "status": "pot",
+      "included": true,
+      "points": 1,
+      "ball": "red",
+      "score_update_time": 5085.52,
+      "reason": "The overhead return shows the white leave the tip, with the red dropping at the near left corner."
+    },
+    {
+      "review_id": "contact-5128.84",
+      "contact_interval": [
+        5128.84,
+        5128.96
+      ],
+      "clip": [
+        5126.84,
+        5132.58
+      ],
+      "status": "pot",
+      "included": true,
+      "points": 1,
+      "ball": "red",
+      "score_update_time": 5133.0,
+      "reason": "The white leaves its address position around the side-to-overhead cut. A red then leaves the layout and adds one point."
+    },
+    {
+      "review_id": "contact-5234.84",
+      "contact_interval": [
+        5234.84,
+        5234.92
+      ],
+      "clip": [
+        5232.84,
+        5237.72
+      ],
+      "status": "pot",
+      "included": true,
+      "points": 1,
+      "ball": "red",
+      "score_update_time": 5238.0,
+      "reason": "The white starts moving in the first overhead frames and sends a red from the cluster toward the near right corner."
+    },
+    {
+      "review_id": "contact-5442.20",
+      "contact_interval": [
+        5442.2,
+        5442.28
+      ],
+      "clip": [
+        5440.2,
+        5446.04
+      ],
+      "status": "pot",
+      "included": true,
+      "points": 6,
+      "ball": "pink",
+      "score_update_time": 5447.0,
+      "reason": "The white launches in the side view and sends the pink into the far middle pocket."
+    },
+    {
+      "review_id": "contact-6435.16",
+      "contact_interval": [
+        6435.16,
+        6435.24
+      ],
+      "clip": [
+        6433.16,
+        6438.24
+      ],
+      "status": "pot",
+      "included": true,
+      "points": 1,
+      "ball": "red",
+      "score_update_time": 6438.52,
+      "reason": "The white leaves the tip in the side view and the red drops in the near middle pocket."
+    },
+    {
+      "review_id": "contact-7245.40",
+      "contact_interval": [
+        7245.4,
+        7245.48
+      ],
+      "clip": [
+        7243.4,
+        7249.48
+      ],
+      "status": "pot",
+      "included": true,
+      "points": 1,
+      "ball": "red",
+      "score_update_time": 7249.52,
+      "reason": "The white departs in the last side frames and the red continues rolling after the dissolve."
+    },
+    {
+      "review_id": "contact-8077.96",
+      "contact_interval": [
+        8077.96,
+        8078.04
+      ],
+      "clip": [
+        8075.96,
+        8082.64
+      ],
+      "status": "pot",
+      "included": true,
+      "points": 7,
+      "ball": "black",
+      "score_update_time": 8083.52,
+      "reason": "The white makes a short close-up contact, and the black rolls into the near middle pocket."
+    },
+    {
+      "review_id": "contact-8887.76",
+      "contact_interval": [
+        8887.76,
+        8887.84
+      ],
+      "clip": [
+        8885.76,
+        8891.56
+      ],
+      "status": "pot",
+      "included": true,
+      "points": 2,
+      "ball": "yellow",
+      "score_update_time": 8893.0,
+      "reason": "From the rest, the white moves into the yellow, which drops in the far middle pocket."
+    },
+    {
+      "review_id": "contact-9373.52",
+      "contact_interval": [
+        9373.52,
+        9373.6
+      ],
+      "clip": [
+        9371.52,
+        9376.4
+      ],
+      "status": "pot",
+      "included": true,
+      "points": 1,
+      "ball": "red",
+      "score_update_time": 9376.52,
+      "reason": "The white departs shortly after the switch to the close-up and sends the red into the near middle pocket."
+    },
+    {
+      "review_id": "contact-4905.28",
+      "contact_interval": [
+        4905.28,
+        4905.4
+      ],
+      "clip": [
+        4903.28,
+        4909.36
+      ],
+      "status": "no_pot",
+      "included": false,
+      "reason": "Ajaib plays a safety as the broadcast returns overhead. The white and a red move, with no points added."
+    },
+    {
+      "review_id": "contact-8365.56",
+      "contact_interval": [
+        8365.56,
+        8365.64
+      ],
+      "clip": [
+        8363.56,
+        8370.36
+      ],
+      "status": "no_pot",
+      "included": true,
+      "reason": "Ajaib breaks off frame eight across the camera change. The white opens the intact pack and no ball drops.",
+      "frame_bookend": "first"
+    },
+    {
+      "review_id": "contact-8399.48",
+      "contact_interval": [
+        8399.48,
+        8399.6
+      ],
+      "clip": [
+        8397.48,
+        8404.0
+      ],
+      "status": "no_pot",
+      "included": false,
+      "reason": "Ajaib plays into the pack after the overhead return. The balls move and the score stays unchanged."
+    },
+    {
+      "review_id": "contact-8695.76",
+      "contact_interval": [
+        8695.76,
+        8695.84
+      ],
+      "clip": [
+        8693.76,
+        8700.24
+      ],
+      "status": "no_pot",
+      "included": false,
+      "reason": "Un-Nooh plays a safety across the dissolve. The white and reds move, with no score change."
+    }
+  ],
+  "updates": [
+    {
+      "shot_id": 152,
+      "strike": 3633.1600000000003,
+      "status": "pot",
+      "included": true,
+      "clip": [
+        3632.6000000000004,
+        3638.92
+      ],
+      "reason": "End the earlier clip before the preparation of the restored stroke."
+    },
+    {
+      "shot_id": 153,
+      "strike": 3650.36,
+      "status": "pot",
+      "included": true,
+      "clip": [
+        3648.36,
+        3659.48
+      ],
+      "reason": "End the earlier clip before the preparation of the restored stroke."
+    },
+    {
+      "shot_id": 156,
+      "strike": 3687.6000000000004,
+      "status": "pot",
+      "included": true,
+      "clip": [
+        3685.6000000000004,
+        3695.16
+      ],
+      "reason": "End the earlier clip before the preparation of the restored stroke."
+    },
+    {
+      "shot_id": 299,
+      "strike": 8380.52,
+      "status": "no_pot",
+      "included": false,
+      "clip": [
+        8378.52,
+        8397.48
+      ],
+      "reason": "Keep the second stroke in All shots and end it before the next restored safety. The earlier restored break-off is the frame opener."
+    }
+  ],
+  "removals": [
+    {
+      "shot_id": 298,
+      "strike": 8357.4,
+      "reason": "Ajaib picks up and places the white by hand before frame eight starts. There is no cue strike."
+    }
+  ],
+  "frames": [
+    {
+      "first_shot_id": 1,
+      "last_shot_id": 40
+    },
+    {
+      "first_shot_id": 41,
+      "last_shot_id": 75
+    },
+    {
+      "first_shot_id": 77,
+      "last_shot_id": 123
+    },
+    {
+      "first_shot_id": 124,
+      "last_shot_id": 158
+    },
+    {
+      "first_shot_id": 160,
+      "last_shot_id": 214
+    },
+    {
+      "first_shot_id": 217,
+      "last_shot_id": 240
+    },
+    {
+      "first_shot_id": 242,
+      "last_shot_id": 297
+    },
+    {
+      "last_shot_id": 339,
+      "first_review_id": "contact-8365.56"
+    }
+  ]
+}

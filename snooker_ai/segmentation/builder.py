@@ -100,7 +100,10 @@ class SegmentBuilder:
                 cand.timestamp <= refined_end <= refined_confirmation <= duration
                 and refined_confirmation - refined_end + 1e-6 >= self.ball_stop.confirm_s
                 and (next_strike is None or refined_confirmation < next_strike)
-                and (refined_confidence >= 0.70 or cand.evidence.get("refined_stop_upper_bound", 0) >= 0.5)
+                and (refined_confidence >= 0.70 or cand.evidence.get("refined_stop_upper_bound", 0) >= 0.5
+                     or refined_confidence >= .60
+                     and cand.evidence.get("native_table_coverage_stop_revalidated", 0) >= .5
+                     and cand.evidence.get("refined_stop_review_required", 0) >= .5)
             ):
                 refined_motion_start = float(cand.evidence.get("refined_ball_motion_start", cand.timestamp))
                 # A separate end-window tracker may reacquire the rolling ball
@@ -396,13 +399,14 @@ class SegmentBuilder:
             usable_handling = (f.table_handling and f.match_context_valid
                                and not f.broadcast_replay and f.view_type not in {
                                    CameraViewType.REPLAY, CameraViewType.SLOW_MOTION_REPLAY})
-            continuous = (previous is not None and 0 < f.t-previous.t <= .76
-                          and f.camera_scene_id == previous.camera_scene_id)
-            if handling_start is not None and (not usable_handling or not continuous):
-                if handling_confirmed:
-                    spans.append((handling_start, f.t, "ball_handling_clip_boundary"))
-                handling_start = None
-                handling_confirmed = False
+            if handling_start is not None:
+                continuous = (previous is not None and 0 < f.t-previous.t <= .76
+                              and f.camera_scene_id == previous.camera_scene_id)
+                if not usable_handling or not continuous:
+                    if handling_confirmed:
+                        spans.append((handling_start, f.t, "ball_handling_clip_boundary"))
+                    handling_start = None
+                    handling_confirmed = False
             if usable_handling:
                 if handling_start is None:
                     handling_start = f.t
@@ -481,14 +485,54 @@ class SegmentBuilder:
             "ball_stop.non_table_cutaway_boundary_confirmation_seconds", 3.0)))
         spans = []
         start = None
+        native_start = None
+        native_confirmed = False
         confirmed = False
         previous = None
-        for f in features:
+
+        def quiet_return(index):
+            # A brief reaction during a still-rolling shot must not cut away
+            # its finish. Look for measured stillness in the first second of
+            # the returning table view before accepting the shorter boundary.
+            quiet_start = None
+            previous_row = None
+            for row_index in range(index, len(features)):
+                row = features[row_index]
+                if row.t-features[index].t > 1.0:
+                    break
+                quiet = bool(
+                    row.source_frame_index is not None and row.observation_fps >= 10
+                    and row.table_observable and row.observation_valid
+                    and row.match_context_valid and not row.broadcast_replay
+                    and not row.table_handling and row.ball_kinematics_valid
+                    and row.cue_ball_detected and row.cue_ball_quality
+                    and row.cue_ball_stable_normalized_speed is not None
+                    and row.cue_ball_stable_normalized_speed <= self.ball_stop.speed_stop
+                    and row.max_ball_normalized_speed <= self.ball_stop.speed_stop
+                    and row.moving_ball_count == 0 and not row.ambiguous_ball_motion)
+                continuous = (previous_row is not None
+                              and min(row.observation_fps, previous_row.observation_fps) > 0
+                              and row.camera_scene_id == previous_row.camera_scene_id
+                              and 0 < row.t-previous_row.t <= 2/min(
+                                  row.observation_fps, previous_row.observation_fps)+1e-9)
+                if not quiet or not continuous:
+                    quiet_start = None
+                if quiet:
+                    quiet_start = row.t if quiet_start is None else quiet_start
+                    if row.t-quiet_start >= .30-1e-9:
+                        return True
+                previous_row = row
+            return False
+
+        for index, f in enumerate(features):
             non_table = bool(f.view_classified and not f.table_observable
                              and f.match_context_valid and not f.broadcast_replay
                              and f.view_type not in {
                                  CameraViewType.REPLAY, CameraViewType.SLOW_MOTION_REPLAY,
                              })
+            if start is None and not non_table:
+                previous = f
+                continue
             cadence = min(f.observation_fps, previous.observation_fps) if previous is not None else 0
             # A 25fps analysis sampled from a 30fps proxy alternates one- and
             # two-frame gaps. Both belong to the measured cadence; treating the
@@ -496,13 +540,34 @@ class SegmentBuilder:
             max_gap = min(.76, 2.0 / cadence) if cadence > 0 else self.ball_stop.max_observation_gap_s
             continuous = previous is not None and 0 < f.t-previous.t <= max_gap + 1e-9
             if start is not None and (not non_table or not continuous):
-                if confirmed:
+                if confirmed or native_confirmed and continuous and not non_table and quiet_return(index):
                     spans.append((start, f.t, "non_table_cutaway_clip_boundary"))
                 start = None
+                native_start = None
+                native_confirmed = False
                 confirmed = False
             if non_table:
                 if start is None:
                     start = f.t
+                # Native source observations can establish that the table has
+                # disappeared sooner than coarse view labels. Require a full
+                # second of empty portrait/audience images without measured
+                # table geometry, followed by a visibly quiet returning table;
+                # partial table cameras and sparse/cached labels keep the
+                # ordinary confirmation period. This bounds usable footage,
+                # not the physical stopping time of an unseen ball.
+                native_empty = bool(
+                    f.source_frame_index is not None and f.observation_fps >= 10
+                    and f.view_type in {CameraViewType.PLAYER_CLOSEUP, CameraViewType.AUDIENCE}
+                    and f.table_confidence <= .20
+                    and not f.cue_ball_detected and f.ball_count == 0
+                    and f.moving_ball_count == 0)
+                if not native_empty:
+                    native_start = None
+                elif native_start is None:
+                    native_start = f.t
+                if native_start is not None and f.t-native_start >= 1.0-1e-9:
+                    native_confirmed = True
                 if f.t-start >= confirmation-1e-9:
                     confirmed = True
             previous = f
@@ -513,8 +578,79 @@ class SegmentBuilder:
     @staticmethod
     def _candidate_supported(candidate: StrikeCandidate) -> bool:
         evidence = candidate.evidence
+        if 'frame_opening_cut_contact' in evidence or any(k.startswith('opening_') for k in evidence):
+            short = evidence.get('opening_short_departure', 0) >= .5
+            return bool(evidence.get('frame_opening_cut_contact', 0) >= .5
+                        and evidence.get('opening_rest_samples', 0) >= 6
+                        and evidence.get('opening_post_samples', 0) >= (8 if short else 4)
+                        and (.15 if short else .45) <= evidence.get('opening_departure_diameters', 0) <= 3
+                        and evidence.get('opening_post_travel_diameters', 0) >= (3 if short else 1.5)
+                        and evidence.get('opening_post_direction_consistency', 0) >= .98
+                        and abs(candidate.timestamp-evidence.get('opening_rack_timestamp', -10)) <= 3)
+        scoring_object = (evidence.get("score_assisted_proposal", 0) >= .5
+                          and evidence.get("score_supported_object_launch", 0) >= .5)
+        if "native_scoring_white_reacquisition" in evidence:
+            scoring_object = bool(scoring_object
+                and evidence.get("native_scoring_white_reacquisition", 0) >= .5
+                and 1 <= evidence.get("score_delta", 0) <= 7
+                and evidence.get("contact_time_upper_bound", 0) >= .5
+                and evidence.get("white_rest_samples", 0) >= 7
+                and evidence.get("white_rolling_samples", 0) >= 6
+                and evidence.get("white_travel_diameters", 0) >= 2
+                and evidence.get("white_direction_consistency", 0) >= .94
+                and evidence.get("white_rest_changed_fraction", 0) >= .35
+                and .04 <= candidate.timestamp-evidence.get("white_last_rest", -1) <= .32+1e-6
+                and .2 <= evidence.get("object_launch_confirmation_time", 0)-candidate.timestamp <= .6)
+        if "native_scoring_short_collision" in evidence:
+            scoring_object = bool(scoring_object
+                and evidence.get("native_scoring_short_collision", 0) >= .5
+                and 1 <= evidence.get("score_delta", 0) <= 7
+                and evidence.get("contact_time_upper_bound", 0) >= .5
+                and abs(evidence.get("collision_launch_motion_start", -1)-candidate.timestamp) <= 1e-6
+                and .25 <= evidence.get("object_launch_confirmation_time", 0)-candidate.timestamp <= .5
+                and evidence.get("collision_measured_frames", 0) >= 8
+                and evidence.get("collision_launch_travel_diameters", 0) >= .9
+                and evidence.get("collision_exit_travel_diameters", 0) >= .4
+                and evidence.get("collision_launch_direction", 0) >= .94
+                and evidence.get("collision_exit_direction", 0) >= .90
+                and -1.001 <= evidence.get("collision_turn_cosine", 1) <= .25
+                and (evidence.get("collision_visible_rest", 0) >= .5
+                     and evidence.get("collision_address_score", 0) >= .25
+                     or evidence.get("collision_hidden_rest", 0) >= .5
+                     and evidence.get("collision_address_score", 0) >= .45))
+        if "native_scoring_red_launch" in evidence or "red_launch_motion_start" in evidence:
+            scoring_object = bool(
+                scoring_object and evidence.get("native_scoring_red_launch", 0) >= .5
+                and evidence.get("score_delta", 0) == 1
+                and evidence.get("contact_time_upper_bound", 0) >= .5
+                and evidence.get("red_launch_rest_frames", 0) >= 7
+                and evidence.get("red_launch_moving_frames", 0) >= 4
+                and evidence.get("red_launch_travel_diameters", 0) >= .65
+                and evidence.get("red_launch_direction_consistency", 0) >= .90
+                and evidence.get("object_launch_confirmation_time", 0)
+                    - evidence.get("red_launch_motion_start", 0) >= .095
+                and 0 <= evidence.get("red_launch_motion_start", -1)-candidate.timestamp <= .70)
+        if "native_scoring_red_flow" in evidence or "red_flow_motion_start" in evidence:
+            scoring_object = bool(
+                scoring_object and evidence.get("native_scoring_red_flow", 0) >= .5
+                and evidence.get("score_delta", 0) == 1
+                and evidence.get("contact_time_upper_bound", 0) >= .5
+                and evidence.get("red_flow_rest_frames", 0) >= 7
+                and evidence.get("red_flow_moving_frames", 0) >= 4
+                and evidence.get("red_flow_feature_count", 0) >= 4
+                and evidence.get("red_flow_reference_points", 0) >= 6
+                and evidence.get("red_flow_reference_spheres", 0) >= 2
+                and evidence.get("red_flow_travel_diameters", 0) >= .65
+                and evidence.get("red_flow_direction_consistency", 0) >= .90
+                and 0 <= evidence.get("red_flow_registration_residual_diameters", 1) <= .1
+                and 0 <= evidence.get("red_flow_feature_spread_diameters", 1) <= .1
+                and evidence.get("red_flow_contact_score", 0) >= .6
+                and evidence.get("object_launch_confirmation_time", 0)
+                    - evidence.get("red_flow_motion_start", 0) >= .095
+                and 0 <= evidence.get("red_flow_motion_start", -1)-candidate.timestamp <= .35)
         return bool(evidence.get("dense_transition_confirmed", 0) >= 0.5
                     or evidence.get("cue_ball_motion_confirmed", 0) >= 0.5
+                    or scoring_object
                     or (evidence.get("occlusion_inferred", 0) >= 0.5
                         and evidence.get("ball_onset_run", 0) >= 2))
 

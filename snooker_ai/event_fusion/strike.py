@@ -8,6 +8,7 @@ Commentary, applause, and cue audio do not affect selection or confidence.
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
+from itertools import chain
 
 import numpy as np
 
@@ -183,13 +184,13 @@ class StrikeDetector:
         return first.camera_scene_id == second.camera_scene_id
 
     def _has_cue_kinematics(self, features: list[FrameFeatures]) -> bool:
-        reliable = sum(
-            1
-            for f in features
-            if self._track_conf(f) >= self.min_track_conf
-            and self._value(f, "ball_diameter_px") > 0.5
-        )
-        return reliable >= min(3, max(1, len(features) // 20))
+        needed = min(3, max(1, len(features) // 20))
+        for f in features:
+            if self._track_conf(f) >= self.min_track_conf and self._value(f, "ball_diameter_px") > 0.5:
+                needed -= 1
+                if not needed:
+                    return True
+        return False
 
     def _stationary_ratio(self, frames: list[FrameFeatures]) -> float:
         if not frames:
@@ -198,6 +199,8 @@ class StrikeDetector:
                      if f.cue_ball_stable_normalized_speed is not None
                      else self._cue_speed(f)) <= self.stationary_speed
                     for f in frames) / len(frames)
+        if ratio == 1.0:
+            return ratio
         points = [f for f in frames if f.cue_ball_x is not None and f.cue_ball_y is not None]
         if len(points) >= 3 and points[-1].t - points[0].t >= 0.15:
             xy = np.array([(f.cue_ball_x, f.cue_ball_y) for f in points])
@@ -216,7 +219,22 @@ class StrikeDetector:
             return arr
         result = np.zeros_like(arr, dtype=np.float64)
         half = max(1, window // 2)
-        for i in range(len(arr)):
+        width = 2 * half + 1
+        if width <= len(arr):
+            windows = np.lib.stride_tricks.sliding_window_view(arr, width)
+            # Percentile partitions a working copy. Bound that copy on long
+            # matches and retain NumPy's original linear interpolation.
+            batch_size = max(1, 65536 // width)
+            for start in range(0, len(windows), batch_size):
+                scales = np.percentile(windows[start:start + batch_size], 95, axis=1)
+                centers = slice(start + half, start + half + len(scales))
+                out = result[centers]
+                np.divide(arr[centers], scales, out=out, where=scales > 1e-8)
+                np.fmin(out, 1.0, out=out)
+            edges = chain(range(half), range(len(arr) - half, len(arr)))
+        else:
+            edges = range(len(arr))
+        for i in edges:
             lo, hi = max(0, i - half), min(len(arr), i + half + 1)
             scale = float(np.percentile(arr[lo:hi], 95))
             if scale > 1e-8:
@@ -1029,6 +1047,26 @@ class StrikeDetector:
                 and metrics.get("cue_track_visible", 1.0) < 0.5
             )
         )
+        # A close red can reverse the white during the post-contact window.
+        # Its net displacement/direction then cancel a real outgoing leg.
+        # Keep all quiet/identity/contact/run gates below; use that measured
+        # initial leg only when independent object motion confirms a collision.
+        measured_collision = bool(
+            metrics.get("observation_fps", 0) >= 10
+            and metrics.get("post_observation_contiguous", 0) >= .5
+            and metrics.get("cue_shape_measured", 0) >= .5
+            and metrics.get("cue_geometry_confirmed", 0) >= .5
+            and metrics.get("pre_cue_address_score", 0) >= .40
+            and metrics.get("pre_cue_spatial_quiet_ratio", 0) >= .90
+            and metrics.get("pre_measured_cue_quiet_ratio", 0) >= .90
+            and metrics.get("pre_sample_count", 0) >= 8
+            and metrics.get("track_confidence", 0) >= .80
+            and metrics.get("initial_launch_displacement", 0) >= .50
+            and metrics.get("initial_launch_direction", 0) >= .95
+            and metrics.get("anchor_excursion_diameters", 0) >= 1.5
+            and metrics.get("independent_object_motion_count", 0) >= 3
+            and metrics.get("stable_cue_motion_count", 0) >= 3
+            and metrics.get("stable_cue_peak_speed", 0) >= 4.)
         return bool(
             not self._identity_return(metrics)
             and metrics["stationary_ratio"] >= 0.65
@@ -1043,8 +1081,8 @@ class StrikeDetector:
             and (object_tracks_quiet or contact_overrides_object_noise)
             and speed_crossed
             and (uninterrupted_launch or contact_bridged_launch)
-            and metrics["cue_displacement_diameters"] >= 0.50
-            and (metrics["cue_direction_consistency"] >= 0.40
+            and (metrics["cue_displacement_diameters"] >= 0.50 or measured_collision)
+            and (metrics["cue_direction_consistency"] >= 0.40 or measured_collision
                  or (metrics.get("initial_launch_displacement", 0) >= 1.25
                      and metrics.get("initial_launch_direction", 0) >= .95
                      and metrics.get("pre_cue_address_score", 0) >= .70
@@ -1551,11 +1589,101 @@ class StrikeDetector:
                          + self._micro_contact_candidates(features)
                          + self._pack_occlusion_candidates(features)
                          + self._occluded_launch_candidates(features)
+                         + self._brief_identity_interruption_candidates(features)
                          + self._interrupted_departure_candidates(features)):
             if not any(abs(c.timestamp-inferred.timestamp) < self.min_dist for c in candidates):
                 candidates.append(inferred)
         candidates.sort(key=lambda c: c.timestamp)
         return candidates
+
+    def _brief_identity_interruption_candidates(self, features: list[FrameFeatures]) -> list[StrikeCandidate]:
+        """Preserve a measured launch across a brief jump back to the bridge.
+
+        Fast white-ball blur can briefly leave a rounded finger as the sole
+        white detection. Two actual departure frames and a nearby continuous
+        roll on the same ray are required; the identity jump proves no motion.
+        """
+        times = [f.t for f in features]
+        recovered = []
+
+        def positioned(f):
+            return (self._valid(f) and f.observation_fps >= 20 and f.cue_ball_quality
+                    and f.cue_ball_detected and f.cue_ball_x is not None
+                    and f.cue_ball_y is not None and self._track_conf(f) >= .55)
+
+        def xy(f):
+            return np.asarray([f.cue_ball_x, f.cue_ball_y])
+
+        for i, current in enumerate(features[:-3]):
+            if (not positioned(current) or self._cue_speed(current) < self.start_speed
+                    or recovered and current.t-recovered[-1].timestamp < self.min_dist):
+                continue
+            pre = features[bisect_left(times, current.t-.5):i]
+            if (len(pre) < 8 or not all(positioned(f) and self._same_view(f, current) for f in pre)
+                    or self._stationary_ratio(pre) < .90
+                    or sum(f.max_ball_normalized_speed <= self.pre_quiet_max_ball_speed
+                           for f in pre)/len(pre) < .90):
+                continue
+            anchor = xy(pre[-1])
+            diameter = max(1., float(np.median([self._image_diameter(f) for f in pre])))
+            if max(np.linalg.norm(xy(f)-anchor) for f in pre) > .15*diameter:
+                continue
+            history = features[bisect_left(times, current.t-2):i]
+            if max((f.cue_contact_score for f in history
+                    if positioned(f) and self._same_view(f, current) and f.cue_tip_visible), default=0) < .75:
+                continue
+            post = features[i:bisect_right(times, current.t+.8)]
+            if (len(post) < 10 or any(not self._valid(f) or not self._same_view(f, current)
+                                      or f.observation_fps < 20 for f in pre+post)
+                    or any(not 0 < b.t-a.t <= 2/min(a.observation_fps, b.observation_fps)+.005
+                           for a, b in zip(pre+post, (pre+post)[1:]))):
+                continue
+            first, second, swapped = post[:3]
+            if not positioned(second) or not positioned(swapped):
+                continue
+            first_leg, full_leg = xy(first)-anchor, xy(second)-anchor
+            distance = float(np.linalg.norm(full_leg))
+            direction = full_leg/max(distance, 1e-6)
+            initial_path = np.linalg.norm(first_leg)+np.linalg.norm(xy(second)-xy(first))
+            if (np.linalg.norm(first_leg) < .30*diameter or distance < 1.2*diameter
+                    or distance/max(initial_path, 1e-6) < .97
+                    or any((f.cue_ball_stable_normalized_speed or 0) < .30 for f in post[:2])
+                    or np.dot(xy(swapped)-anchor, direction) > -.5*diameter):
+                continue
+            returned = next((j for j in range(3, len(post)) if positioned(post[j])
+                             and np.dot(xy(post[j])-anchor, direction) >= distance), None)
+            if returned is None or not .06 <= post[returned].t-second.t <= .25:
+                continue
+            # All intervening detections must be the remote bridge identity,
+            # and the returning white must remain close to its original ray.
+            if any(not positioned(f) or np.dot(xy(f)-anchor, direction) > -.5*diameter
+                   for f in post[2:returned]):
+                continue
+            offset = xy(post[returned])-anchor
+            if np.linalg.norm(offset-np.dot(offset, direction)*direction) > .5*diameter:
+                continue
+            tail = [f for f in post[returned:] if f.t-post[returned].t <= .30+1e-6]
+            if len(tail) < 7 or tail[-1].t-tail[0].t < .20 or not all(positioned(f) for f in tail):
+                continue
+            points = np.asarray([xy(f) for f in tail])
+            steps = np.linalg.norm(np.diff(points, axis=0), axis=1)
+            travel = float(np.linalg.norm(points[-1]-points[0]))
+            if (travel < .30*diameter or travel/max(float(np.sum(steps)), 1e-6) < .80
+                    or max(steps, default=0) > .75*diameter
+                    or sum((f.cue_ball_stable_normalized_speed or 0) >= self.continue_speed
+                           for f in tail) < 4):
+                continue
+            recovered.append(StrikeCandidate(
+                timestamp=current.t, confidence=.82, uncertainty_start=pre[-1].t,
+                uncertainty_end=current.t, camera_view=current.view_type,
+                evidence={"cue_ball_motion_confirmed": 1., "cue_geometry_confirmed": 1.,
+                          "occlusion_inferred": 1., "ball_onset_run": float(len(tail)),
+                          "brief_bridge_identity_interruption": 1.,
+                          "initial_launch_displacement": distance/diameter,
+                          "cue_displacement_diameters": travel/diameter,
+                          "identity_interruption_seconds": post[returned].t-second.t},
+            ))
+        return recovered
 
     def _interrupted_departure_candidates(self, features: list[FrameFeatures]) -> list[StrikeCandidate]:
         """Join a visible departure to its roll behind a nearby object ball.

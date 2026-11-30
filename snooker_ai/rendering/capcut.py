@@ -1,13 +1,15 @@
-"""Editable, local CapCut Desktop 9.5 projects built from the retained shot list.
+"""Editable, local CapCut Desktop projects built from the retained shot list.
 
-CapCut's private draft schema is version-specific. The bundled neutral schema
-matches Windows 9.5; no user's draft, effects, or account identifiers are copied.
+The bundled neutral Windows 9.5 draft is the compatibility format for 9.5 and
+later releases. Registration verifies the local project index before updating it.
+No user's draft, effects, or account identifiers are copied.
 Media stays at its original path so trims can be extended without re-encoding.
 """
 
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import math
 import os
@@ -22,11 +24,15 @@ from pathlib import Path
 from typing import Any
 
 from snooker_ai.config import Config
+from snooker_ai.jobs.lease import JobLease
 from snooker_ai.rendering.exporter import Exporter
-from snooker_ai.types import AnalysisResult, ExportRequest
+from snooker_ai.types import AnalysisResult, ExportRequest, ShotSelection
+from snooker_ai.utils.persistence import atomic_text
 
 _store_lock = threading.Lock()
 _SCHEMA = Path(__file__).with_name("assets") / "capcut_9_5.json"
+_MIN_VERSION = (9, 5)
+_VERSION_PATTERN = r"\d+(?:\.\d+){2,3}"
 
 
 class CapCutUnavailable(RuntimeError):
@@ -40,23 +46,172 @@ class CapCutInstallation:
     version: str
 
 
+def _registered_local_appdata() -> Path | None:
+    """Read the user's Windows folder independently of a terminal's environment."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders") as key:
+            saved = winreg.QueryValueEx(key, "Local AppData")[0]
+        expanded = re.sub(r"%([^%]+)%", lambda match: os.environ.get(match[1], match[0]), str(saved))
+        return Path(expanded)
+    except (ImportError, OSError, TypeError, ValueError):
+        return None
+
+
+def _registry_executable(value: str) -> Path | None:
+    """Read a registry command/icon path; never execute the registry command."""
+    match = re.match(r'^\s*(?:"([^"]+\.exe)"|(.+?\.exe))(?:\s|,|$)',
+                     str(value), flags=re.IGNORECASE)
+    if match is None:
+        return None
+    path = match[1] or match[2]
+    return Path(re.sub(r"%([^%]+)%", lambda m: os.environ.get(m[1], m[0]), path))
+
+
+def _capcut_root(path: Path) -> Path:
+    if path.suffix.lower() == ".exe":
+        path = path.parent
+    if re.fullmatch(_VERSION_PATTERN, path.name) and path.parent.name.lower() == "apps":
+        path = path.parent
+    return path.parent if path.name.lower() == "apps" else path
+
+
+def _registered_capcut_roots() -> list[Path]:
+    """Find moved/custom installs from Windows registration, in both registry views."""
+    try:
+        import winreg
+    except ImportError:
+        return []
+    roots = []
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+            try:
+                with winreg.OpenKey(hive, r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
+                                    0, winreg.KEY_READ | view) as uninstall:
+                    for index in range(winreg.QueryInfoKey(uninstall)[0]):
+                        try:
+                            name = winreg.EnumKey(uninstall, index)
+                            with winreg.OpenKey(uninstall, name) as entry:
+                                display = str(winreg.QueryValueEx(entry, "DisplayName")[0])
+                                if display.strip().casefold() != "capcut":
+                                    continue
+                                for field in ("InstallLocation", "DisplayIcon", "UninstallString"):
+                                    try:
+                                        value = str(winreg.QueryValueEx(entry, field)[0]).strip()
+                                    except OSError:
+                                        continue
+                                    if field == "InstallLocation":
+                                        expanded = re.sub(r"%([^%]+)%", lambda m: os.environ.get(m[1], m[0]), value)
+                                        path = Path(expanded.strip('"')) if value else None
+                                    else:
+                                        path = _registry_executable(value)
+                                    if path is not None:
+                                        root = _capcut_root(path)
+                                        if root not in roots:
+                                            roots.append(root)
+                        except OSError:
+                            continue
+            except OSError:
+                continue
+    return roots
+
+
+def _app_path_executables() -> list[Path]:
+    """Read Windows' registered application path without launching a command."""
+    try:
+        import winreg
+    except ImportError:
+        return []
+    paths = []
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+            try:
+                with winreg.OpenKey(hive,
+                        r"Software\Microsoft\Windows\CurrentVersion\App Paths\CapCut.exe",
+                        0, winreg.KEY_READ | view) as key:
+                    path = _registry_executable(str(winreg.QueryValueEx(key, "")[0]))
+                if path is not None and path not in paths:
+                    paths.append(path)
+            except (OSError, KeyError, TypeError, ValueError):
+                continue
+    return paths
+
+
+def _installation_cache_path(config: Config) -> Path:
+    return Path(config.get("capcut.discovery_cache",
+                           str(Path(config.get("paths.data_dir", "data")) / "capcut_installation.json")))
+
+
+def _saved_executable(config: Config) -> Path | None:
+    try:
+        data = json.loads(_installation_cache_path(config).read_text("utf-8"))
+        path = Path(data["executable"])
+        if path.is_absolute() and path.name.casefold() == "capcut.exe":
+            return path
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
 def find_capcut(config: Config) -> CapCutInstallation:
     if os.name != "nt":
         raise CapCutUnavailable("Open in CapCut requires the Windows desktop app on this PC.")
+    explicit_exe = config.get("capcut.executable_path")
+    version_pattern = _VERSION_PATTERN
+    candidates = []
+    if explicit_exe:
+        executable = Path(explicit_exe).expanduser().resolve()
+        apps = executable.parent.parent if re.fullmatch(version_pattern, executable.parent.name) else executable.parent
+        candidates.append((apps.parent, executable))
+    # A stale configured path must not disable all the automatic fallbacks.
     local = os.environ.get("LOCALAPPDATA")
-    if not local:
-        raise CapCutUnavailable("Windows LOCALAPPDATA is unavailable.")
-    root = Path(local) / "CapCut"
-    apps = root / "Apps"
-    versions = [p for p in apps.glob("*") if p.is_dir() and re.fullmatch(r"\d+(?:\.\d+){2,3}", p.name)]
-    versions.sort(key=lambda p: tuple(int(n) for n in p.name.split(".")), reverse=True)
-    executable = Path(config.get("capcut.executable_path") or apps / "CapCut.exe")
-    if not executable.is_file() or not versions:
-        raise CapCutUnavailable("CapCut Desktop was not found. Install it on the PC running Snooker AI.")
-    version = versions[0].name
-    if not version.startswith("9.5."):
+    registered = _registered_local_appdata()
+    for base in (Path(local) if local else None, registered, Path.home() / "AppData" / "Local"):
+        if base is not None:
+            candidates.append(((base / "CapCut").resolve(), None))
+    for root in _registered_capcut_roots():
+        candidates.append((root.resolve(), None))
+    for executable in _app_path_executables():
+        candidates.append((_capcut_root(executable).resolve(), executable))
+    saved = _saved_executable(config)
+    if saved is not None:
+        # Re-enumerate its root first so an installed update wins over the old
+        # saved version. The actual saved file remains a final direct fallback.
+        candidates.extend([(_capcut_root(saved).resolve(), None), (_capcut_root(saved).resolve(), saved)])
+    found = None
+    for root, configured in candidates:
+        apps = root / "Apps"
+        if configured is not None and not configured.is_file():
+            continue
+        if configured is not None and re.fullmatch(version_pattern, configured.parent.name):
+            found = root, configured, configured.parent.name
+            break
+        try:
+            versions = [p for p in apps.glob("*") if p.is_dir() and re.fullmatch(version_pattern, p.name)]
+        except OSError:
+            versions = []
+        versions.sort(key=lambda p: tuple(int(n) for n in p.name.split(".")), reverse=True)
+        if not versions:
+            continue
+        # Prefer the real version executable: launchers can be stale or report
+        # version 1.0, and incomplete update folders are not installed versions.
+        installed = next((p for p in versions if (p / "CapCut.exe").is_file()), None)
+        executable = installed / "CapCut.exe" if installed else (configured or apps / "CapCut.exe")
+        if executable.is_file():
+            version = executable.parent.name if re.fullmatch(version_pattern, executable.parent.name) else versions[0].name
+            found = root, executable, version
+            break
+    if found is None:
         raise CapCutUnavailable(
-            f"CapCut {version} uses an unverified project format. This integration supports Windows 9.5."
+            "CapCut could not be verified at its saved or registered locations. "
+            "Check that its installation drive is available, or set capcut.executable_path to CapCut.exe."
+        )
+    root, executable, version = found
+    if tuple(int(part) for part in version.split(".")[:2]) < _MIN_VERSION:
+        raise CapCutUnavailable(
+            f"CapCut {version} is older than the Windows 9.5 draft format. "
+            "Update CapCut to 9.5 or later to open editable projects."
         )
     # Respect CapCut's configured location when its local index records one.
     projects = root / "User Data" / "Projects" / "com.lveditor.draft"
@@ -72,7 +227,19 @@ def find_capcut(config: Config) -> CapCutInstallation:
                     projects = Path(saved)
             except (OSError, ValueError, AttributeError):
                 pass
-    return CapCutInstallation(executable.resolve(), projects.resolve(), version)
+    # Keep the path spelling saved by CapCut. Resolving a moved AppData junction
+    # makes the app register the same draft again under its original C: alias.
+    installation = CapCutInstallation(executable.resolve(), projects.absolute(), version)
+    try:
+        atomic_text(_installation_cache_path(config), json.dumps({
+            "executable": str(installation.executable), "projects_dir": str(installation.projects_dir),
+            "version": installation.version,
+        }, indent=2))
+    except OSError:
+        # Discovery is usable even when preferences cannot be saved. The next
+        # request still validates the executable; a cache never makes it true.
+        pass
+    return installation
 
 
 def _id() -> str:
@@ -84,6 +251,22 @@ def _write_json(path: Path, value: Any) -> None:
 
 
 def _register(project: Path, meta: dict[str, Any]) -> None:
+    lease = capcut_index_lease(project.parent)
+    if not lease.acquire():
+        raise CapCutUnavailable("CapCut's project list is being updated. Try again shortly.")
+    try:
+        _register_unlocked(project, meta)
+    finally:
+        lease.release()
+
+
+def capcut_index_lease(root: Path) -> JobLease:
+    root = root.resolve()
+    key = hashlib.sha256(str(root).lower().encode()).hexdigest()
+    return JobLease(root.parent / '.snooker-index-locks' / key)
+
+
+def _register_unlocked(project: Path, meta: dict[str, Any]) -> None:
     """Append a new draft while preserving and backing up the existing index."""
     index_path = project.parent / "root_meta_info.json"
     entry = {k: v for k, v in meta.items() if k not in ("draft_materials", "draft_materials_copied_info")}
@@ -104,7 +287,9 @@ def _register(project: Path, meta: dict[str, Any]) -> None:
         if not isinstance(index.get("draft_ids", 0), int):
             raise ValueError("unexpected draft counter")
     except (ValueError, UnicodeError) as exc:
-        raise CapCutUnavailable("CapCut's project index is unreadable; it was left untouched.") from exc
+        raise CapCutUnavailable(
+            "CapCut's project index is unreadable or incompatible. It was left untouched."
+        ) from exc
     index["all_draft_store"].insert(0, entry)
     index["draft_ids"] = index.get("draft_ids", 0) + 1
     temporary = index_path.with_name(f".snooker-index-{uuid.uuid4().hex}.tmp")
@@ -123,6 +308,7 @@ def _register(project: Path, meta: dict[str, Any]) -> None:
 
 def create_capcut_project(
     result: AnalysisResult, config: Config, installation: CapCutInstallation,
+    project_name: str | None = None,
 ) -> dict[str, Any]:
     """Create a fresh registered draft; never overwrite an existing CapCut edit."""
     source = Path(result.source_path).resolve()
@@ -153,10 +339,12 @@ def create_capcut_project(
     template = json.loads(_SCHEMA.read_text(encoding="utf-8"))
     content = copy.deepcopy(template["content"])
     project_id, timeline_id, media_id, local_id = (_id() for _ in range(4))
-    display_name = re.sub(r"^\d{8}-\d{6}_[0-9a-f]{8}_", "", source.stem)
-    display_name = re.sub(r"_cleaned_[0-9a-f]{8}$", "", display_name).replace("_", " ")
+    display_name = project_name or re.sub(r"^\d{8}-\d{6}_[0-9a-f]{8,32}_", "", source.stem)
+    if not project_name:
+        display_name = re.sub(r"_cleaned_[0-9a-f]{8}$", "", display_name).replace("_", " ")
     name_stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", display_name).strip(" .")[:65] or "match"
-    project_name = f"Snooker - {name_stem} - {uuid.uuid4().hex[:8]}"
+    selection_label = " - Pots + fouls" if result.selection is ShotSelection.POTS_AND_FOULS else ""
+    project_name = f"Snooker - {name_stem}{selection_label} - {uuid.uuid4().hex[:8]}"
     project = installation.projects_dir / project_name
     timestamp = time.time_ns() // 1000
     platform = {

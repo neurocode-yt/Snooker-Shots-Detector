@@ -5,7 +5,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any, Optional
 
-from pydantic import BaseModel, Field, model_validator
+from snooker_ai.utils.models import BaseModel, Field, model_validator
 
 
 class EditMode(str, Enum):
@@ -26,6 +26,20 @@ class EditMode(str, Enum):
     @classmethod
     def from_string(cls, value: str) -> "EditMode":
         return cls.STRICT
+
+
+class ShotSelection(str, Enum):
+    ALL = "all"
+    POTS_ONLY = "pots_only"
+    POTS_AND_FOULS = "pots_and_fouls"
+
+
+class PotStatus(str, Enum):
+    POT = "pot"
+    NO_POT = "no_pot"
+    FOUL = "foul"
+    POINTS = "points"
+    UNKNOWN = "unknown"
 
 
 class CameraViewType(str, Enum):
@@ -92,6 +106,7 @@ class JobStatus(str, Enum):
     FAILED = "failed"
     CANCELLED = "cancelled"
     INTERRUPTED = "interrupted"
+    PAUSED = "paused"
 
 
 class VideoMetadata(BaseModel):
@@ -134,6 +149,8 @@ class FrameFeatures(BaseModel):
 
     t: float
     observation_fps: float = 0.0
+    source_frame_index: int | None = None
+    scoreboard_reading: dict[str, Any] | None = None
     contact_window: bool = False
     # Coordinates/identities are local to a continuous camera view. Legacy
     # observations default to a full table; new extraction measures coverage.
@@ -184,6 +201,7 @@ class FrameFeatures(BaseModel):
     cue_ball_quality: bool = False  # measured ball shape/cloth support, not just a bright track
     cue_ball_observations: int = 0  # distinguishes a measured rest from tracker bootstrap zero speed
     object_ball_launch_count: int = 0  # independently observed high-resolution colour departures
+    scoring_object_launch_count: int = 0
     # Optional cue geometry evidence.  When the cue is occluded these remain
     # unset and the detector falls back to stationary-ball acceleration with a
     # reduced confidence/manual-review flag.
@@ -241,6 +259,7 @@ class ShotRecord(BaseModel):
     possible_replay: bool = False
     manual_review_required: bool = False
     evidence: dict[str, Any] = Field(default_factory=dict)
+    pot_status: Optional[PotStatus] = None
     importance: float = 0.0
     included: bool = True
     user_modified: bool = False
@@ -329,6 +348,8 @@ class AnalysisResult(BaseModel):
     shots: list[ShotRecord] = Field(default_factory=list)
     events: list[TimelineEvent] = Field(default_factory=list)
     mode: EditMode = EditMode.STRICT
+    selection: ShotSelection = ShotSelection.ALL
+    pot_selection_summary: dict[str, Any] = Field(default_factory=dict)
     original_duration: float = 0.0
     edited_duration: float = 0.0
     pause_removed_seconds: float = 0.0

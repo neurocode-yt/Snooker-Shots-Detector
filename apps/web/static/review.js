@@ -1,4 +1,5 @@
 const jobId = window.SNOOKER_JOB_ID;
+const UI = window.snookerUI;
 const video = document.getElementById("video");
 const selectedVideo = document.getElementById("selected-video");
 const previewPlayBtn = document.getElementById("preview-play");
@@ -6,9 +7,34 @@ const previewSeek = document.getElementById("preview-seek");
 const previewClock = document.getElementById("preview-clock");
 const previewCount = document.getElementById("preview-count");
 const sourceEditor = document.getElementById("source-editor");
-if (new URLSearchParams(window.location.search).get("editor") === "classic") {
-  sourceEditor.open = true;
+const highlightsPanel = document.getElementById("highlights-panel");
+const shotFilter = document.getElementById("shot-filter");
+let currentEditorView = "highlights";
+function setEditorView(view, fromShot = false) {
+  const source = view === "source";
+  if (source && currentEditorView !== "source" && !fromShot && selectedVideo.readyState >= HTMLMediaElement.HAVE_METADATA) seekTo(selectedVideo.currentTime);
+  if (source) selectedVideo.pause(); else video.pause();
+  highlightsPanel.classList.toggle("hidden", source);
+  sourceEditor.classList.toggle("hidden", !source);
+  currentEditorView = view;
+  ["highlights", "source"].forEach((name) => {
+    const tab = document.getElementById(`${name}-tab`);
+    tab.setAttribute("aria-selected", String((name === "source") === source));
+    tab.tabIndex = (name === "source") === source ? 0 : -1;
+  });
 }
+["highlights", "source"].forEach((name) => {
+  const tab = document.getElementById(`${name}-tab`);
+  tab.addEventListener("click", () => setEditorView(name));
+  tab.addEventListener("keydown", (event) => {
+    if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
+      event.preventDefault();
+      const target = event.key === "Home" ? "highlights" : event.key === "End" ? "source" : name === "source" ? "highlights" : "source";
+      setEditorView(target);
+      document.getElementById(`${target}-tab`).focus();
+    }
+  });
+});
 const shotList = document.getElementById("shot-list");
 const timeline = document.getElementById("timeline");
 const stats = document.getElementById("stats");
@@ -17,24 +43,39 @@ const exportCombinedBtn = document.getElementById("export-combined-btn");
 const exportClipsBtn = document.getElementById("export-clips-btn");
 const openExportBtn = document.getElementById("open-export-btn");
 const openCapCutBtn = document.getElementById("open-capcut-btn");
+const makeShortsBtn = document.getElementById("make-shorts-btn");
+makeShortsBtn.addEventListener("click", () => window.snookerShorts.open(jobId, makeShortsBtn));
 const capCutStatus = document.getElementById("capcut-status");
 const exportStatus = document.getElementById("export-status");
 const combinedDownloadLink = document.getElementById("combined-download-link");
 
 window.snookerCapCut.load().then((capability) => {
-  openCapCutBtn.disabled = !capability.available;
   openCapCutBtn.title = capability.available
     ? "Create a new CapCut project with included live shots as separate editable clips"
     : capability.reason;
+  if (meta.job_id) syncJobState();
 });
 openCapCutBtn.addEventListener("click", () => {
-  window.snookerCapCut.open(jobId, openCapCutBtn, capCutStatus);
+  const request = window.snookerCapCut.open(jobId, openCapCutBtn, capCutStatus);
+  syncJobState();
+  request.finally(syncJobState);
 });
 
 let shots = [];
 let activeId = null;
 let duration = 0;
 let meta = {};
+let exportBusy = false;
+let pointsCapabilityAvailable = false;
+let editBusy = false;
+let analysisRequestBusy = false;
+let metadataEpoch = 0;
+let loadedTimelineMeta = null;
+let statusTimer = null;
+let statusInFlight = false;
+let statusRefreshQueued = false;
+let timelineBusy = false;
+let timelineRefreshRequired = false;
 let pendingSeek = null;
 let playbackStopAt = null;
 let previewSegments = [];
@@ -46,21 +87,23 @@ let previewFinished = false;
 let previewAdvancing = false;
 
 function showToast(msg) {
-  toast.textContent = msg;
+  toast.textContent = UI.message(msg);
   toast.classList.remove("hidden");
   setTimeout(() => toast.classList.add("hidden"), 2200);
 }
 
 function setExportStatus(message, state = "") {
-  exportStatus.textContent = message;
+  exportStatus.textContent = UI.message(message);
+  exportStatus.classList.toggle("hidden", !message);
   exportStatus.dataset.state = state;
 }
 
 function fmt(t) {
   if (!Number.isFinite(t)) return "00:00.000";
-  const m = Math.floor(t / 60);
+  const hours = Math.floor(t / 3600);
+  const m = Math.floor(t / 60) % 60;
   const s = t % 60;
-  return `${String(m).padStart(2, "0")}:${s.toFixed(3).padStart(6, "0")}`;
+  return `${hours ? `${hours}:` : ""}${String(m).padStart(2, "0")}:${s.toFixed(3).padStart(6, "0")}`;
 }
 
 function previewPosition() {
@@ -218,25 +261,28 @@ monitorPreview();
 function confClass(s) {
   if (!s.included) return "excluded";
   if (s.possible_replay) return "replay";
-  if (s.manual_review_required) return "needs-review";
   return "";
 }
 
+function visibleShots() {
+  return shots.filter((shot) => shotFilter.value === "included" ? shot.included
+    : shotFilter.value === "excluded" ? !shot.included : true);
+}
+shotFilter.addEventListener("change", render);
+
 function render() {
-  shotList.innerHTML = shots
-    .map((s) => {
-      const cls = [confClass(s), s.shot_id === activeId ? "active" : ""].filter(Boolean).join(" ");
-      return `<li class="${cls}" data-id="${s.shot_id}">
-        <div class="title">Shot ${s.shot_id} · conf ${s.shot_confidence.toFixed(2)}</div>
-        <div class="detail">
-          ${fmt(s.clip_start)} → ${fmt(s.clip_end)} · strike ${fmt(s.cue_strike)}
-          ${s.possible_replay ? " · REPLAY" : ""}
-          ${s.manual_review_required ? " · REVIEW" : ""}
-          ${!s.included ? " · EXCLUDED" : ""}
-        </div>
-      </li>`;
-    })
-    .join("");
+  const focusedShot = document.activeElement?.closest(".shot-open")?.closest("[data-id]")?.dataset.id;
+  const list = visibleShots();
+  shotList.innerHTML = list.map((shot) => {
+    const classes = [confClass(shot), shot.shot_id === activeId ? "active" : ""].filter(Boolean).join(" ");
+    const outcome = {pot: "Pot", no_pot: "No points", foul: "Foul", points: "Points", unknown: "Unconfirmed"}[shot.pot_status];
+    const frame = Number.isInteger(shot.evidence?.frame_context?.frame) ? shot.evidence.frame_context : null;
+    const frameLabel = frame?.first && frame?.last ? `Frame ${frame.frame} · first + last`
+      : frame?.first ? `Frame ${frame.frame} · opening shot` : frame?.last ? `Frame ${frame.frame} · final shot` : '';
+    return `<li class="${classes}" data-id="${shot.shot_id}">
+      <button class="shot-open" aria-label="Edit shot ${shot.shot_id}" ${shot.shot_id === activeId ? 'aria-current="true"' : ""}><span class="shot-number">${String(shot.shot_id).padStart(2, "0")}</span><span class="shot-copy"><strong>${UI.time(shot.clip_start)} → ${UI.time(shot.clip_end)}</strong><small>Strike ${fmt(shot.cue_strike)} · ${(shot.clip_end - shot.clip_start).toFixed(1)}s</small><span class="shot-badges">${frameLabel ? `<span class="shot-badge">${frameLabel}</span>` : ''}${outcome ? `<span class="shot-badge ${shot.pot_status}">${outcome}</span>` : ""}${shot.possible_replay ? '<span class="shot-badge">Replay</span>' : ""}${!shot.included ? '<span class="shot-badge">Excluded</span>' : ""}</span></span></button>
+      <label class="shot-include-label"><input type="checkbox" class="shot-include" data-shot-id="${shot.shot_id}" aria-label="Include shot ${shot.shot_id}" ${shot.included ? "checked" : ""} ${UI.active(meta) || exportBusy ? "disabled" : ""} /></label></li>`;
+  }).join("") || '<li class="empty-state">No shots in this filter.</li>';
 
   timeline.innerHTML = shots
     .map((s) => {
@@ -254,43 +300,159 @@ function render() {
 
   const included = shots.filter((s) => s.included);
   const edited = included.reduce((a, s) => a + Math.max(0, s.clip_end - s.clip_start), 0);
-  stats.innerHTML = `
-    ${shots.length} shots · ${included.length} included ·
-    source ${fmt(duration)} · edited ~${fmt(edited)} ·
-    removed ~${fmt(Math.max(0, duration - edited))}
-  `;
+  stats.innerHTML = `<div><strong>${included.length} / ${shots.length}</strong><span>Shots included</span></div><div><strong>${UI.time(edited)}</strong><span>Selected footage</span></div><div><strong>${UI.time(duration)}</strong><span>Original match</span></div>`;
+  document.getElementById("shot-total").textContent = shots.length;
+  document.getElementById("shot-included-count").textContent = `${included.length} included`;
+  syncJobState();
 
   const active = shots.find((s) => s.shot_id === activeId);
+  document.getElementById("active-shot-label").textContent = active ? `Shot ${active.shot_id}` : "Shot controls";
+  document.getElementById("toggle-include").textContent = active?.included ? "Exclude shot" : "Include shot";
   if (active) {
     document.getElementById("edit-start").value = active.clip_start.toFixed(3);
     document.getElementById("edit-strike").value = active.cue_strike.toFixed(3);
     document.getElementById("edit-end").value = active.clip_end.toFixed(3);
   }
+  const endTrimState = window.snookerEndTrim.state(active);
+  document.getElementById('shot-end-trim').value = endTrimState.seconds;
+  document.getElementById('shot-end-trim-detail').textContent = endTrimState.description;
   refreshPreviewPlaylist();
+  if (focusedShot) shotList.querySelector(`li[data-id="${focusedShot}"] .shot-open`)?.focus({preventScroll: true});
+}
+
+function syncJobState() {
+  const busy = UI.active(meta) || exportBusy || editBusy || analysisRequestBusy || timelineBusy || timelineRefreshRequired || window.snookerCapCut.isPending(jobId);
+  const hasSelection = shots.some((shot) => shot.included);
+  exportCombinedBtn.disabled = exportClipsBtn.disabled = busy || !hasSelection;
+  document.getElementById("video-title").textContent = UI.title(meta);
+  document.getElementById("editor-subtitle").textContent = `${UI.mode(meta)} · ${UI.status(meta).label}`;
+  document.getElementById("job-label").textContent = jobId;
+  document.title = `${UI.title(meta)} — Shot editor`;
+  document.getElementById("continue-analysis-btn").classList.toggle("hidden", !UI.actions(meta).resume);
+  document.getElementById("continue-analysis-btn").disabled = busy;
+  document.getElementById("continue-analysis-btn").textContent = meta.status === "paused" ? "Resume processing" : "Continue processing";
+  document.getElementById("restart-analysis-btn").disabled = busy;
+  document.getElementById("points-highlights-btn").disabled = busy || !UI.actions(meta, pointsCapabilityAvailable).points;
+  document.getElementById("add-at-playhead").disabled = busy || !loadedTimelineMeta;
+  openCapCutBtn.disabled = busy || !hasSelection;
+  makeShortsBtn.disabled = busy || !hasSelection || !UI.finished(meta);
+  updatePreviewControls();
+  document.querySelectorAll(".shot-include").forEach((checkbox) => { checkbox.disabled = busy; });
+  document.querySelectorAll(".boundary-edit input, .shot-tools button, .transport button").forEach((control) => { control.disabled = busy || !currentShot(); });
+  document.querySelectorAll('.shot-end-trim input, .shot-end-trim button').forEach(control=>{control.disabled=busy||!currentShot();});
+  document.querySelectorAll('.end-trim-panel input, .end-trim-panel button').forEach(control=>{control.disabled=busy||!hasSelection;});
+  if (meta.download_url && !meta.export_needs_update && !busy) {
+    combinedDownloadLink.href = meta.download_url;
+    combinedDownloadLink.classList.remove("hidden");
+  } else {
+    combinedDownloadLink.classList.add("hidden");
+    combinedDownloadLink.removeAttribute("href");
+  }
+}
+
+async function readSavedShots(snapshot, {seek = false} = {}) {
+  const epoch = metadataEpoch;
+  timelineBusy = true;
+  syncJobState();
+  try {
+    const response = await fetch(`/api/jobs/${jobId}/shots`);
+    if (!response.ok) {
+      if (!UI.active(snapshot)) setExportStatus("No saved shots are available for this video.", "error");
+      return false;
+    }
+    const data = await response.json();
+    if (epoch !== metadataEpoch) return false;
+    shots = data.shots || [];
+    duration = data.original_duration || 0;
+    const videoUrl = `/api/jobs/${jobId}/video`;
+    const mediaChanged = video.getAttribute("src") !== videoUrl;
+    if (mediaChanged) {
+      video.src = videoUrl;
+      selectedVideo.src = videoUrl;
+    }
+    activeId = shots.some((shot) => shot.shot_id === activeId) ? activeId : shots[0]?.shot_id ?? null;
+    if ((seek || mediaChanged) && currentShot()) seekTo(currentShot().clip_start);
+    loadedTimelineMeta = {...snapshot};
+    timelineRefreshRequired = false;
+    render();
+    return true;
+  } finally {
+    timelineBusy = false;
+    syncJobState();
+  }
+}
+
+function scheduleStatusCheck() {
+  clearTimeout(statusTimer);
+  statusTimer = null;
+  if (statusRefreshQueued && !exportBusy && !editBusy && !analysisRequestBusy && !timelineBusy && !statusInFlight) {
+    statusTimer = setTimeout(() => refreshJobStatus(), 0);
+  } else if (UI.active(meta) || timelineRefreshRequired) statusTimer = setTimeout(() => refreshJobStatus(), 2000);
+}
+
+async function refreshJobStatus() {
+  if (statusInFlight || exportBusy || editBusy || analysisRequestBusy || timelineBusy) {
+    statusRefreshQueued = true;
+    return;
+  }
+  statusRefreshQueued = false;
+  statusInFlight = true;
+  const epoch = metadataEpoch;
+  try {
+    const response = await fetch(`/api/jobs/${jobId}`);
+    if (!response.ok) throw new Error("Could not read job status");
+    const next = await response.json();
+    if (epoch !== metadataEpoch || exportBusy || editBusy || analysisRequestBusy) return;
+    const wasActive = UI.active(meta);
+    meta = next;
+    syncJobState();
+    if (UI.active(meta)) {
+      setExportStatus(`${UI.phase(meta)} · ${Math.round((meta.progress || 0) * 100)}%`, "working");
+    } else if (UI.stopped(meta)) {
+      setExportStatus("Processing stopped. Saved work is preserved; use Continue processing under More.", "error");
+    } else if (meta.export_needs_update) {
+      setExportStatus("Edits saved. Export video to update your highlights.", "ready");
+    } else if (wasActive) {
+      setExportStatus(meta.download_url ? "Your highlights are ready to download." : "Shots are ready.", "ready");
+    }
+    if (timelineRefreshRequired || UI.needsTimelineRefresh(meta, loadedTimelineMeta)) await readSavedShots(meta);
+  } catch (error) {
+    setExportStatus("Connection lost. Saved work is preserved; checking processing status again shortly.", "error");
+  } finally {
+    statusInFlight = false;
+    scheduleStatusCheck();
+  }
 }
 
 async function load() {
-  const pr = await fetch(`/api/jobs/${jobId}`);
-  meta = await pr.json();
-  document.getElementById("job-label").textContent = jobId;
-
-  const res = await fetch(`/api/jobs/${jobId}/shots`);
-  if (!res.ok) {
-    showToast("Analysis not ready yet");
-    return;
+  const response = await fetch(`/api/jobs/${jobId}`);
+  if (!response.ok) { setExportStatus("This video could not be loaded. Return to Your videos and try again.", "error"); return; }
+  meta = await response.json();
+  if (meta.end_trim_settings) {
+    for (const [name,key] of [['normal','seconds'],['long','long_seconds'],['threshold','long_threshold']])
+      if (Number.isFinite(meta.end_trim_settings[key])) document.getElementById('end-trim-'+name).value=meta.end_trim_settings[key];
   }
-  const data = await res.json();
-  shots = data.shots || [];
-  duration = data.original_duration || 0;
-  const videoUrl = `/api/jobs/${jobId}/video`;
-  video.src = videoUrl;
-  selectedVideo.src = videoUrl;
-  if (shots.length) {
-    activeId = shots[0].shot_id;
-    seekTo(shots[0].clip_start);
-  }
-  render();
+  syncJobState();
+  try {
+    const capabilityResponse = await fetch("/api/shot-selections");
+    if (capabilityResponse.ok) {
+      const capabilities = await capabilityResponse.json();
+      pointsCapabilityAvailable = capabilities.selections.some((item) => item.id === "pots_and_fouls" && item.available);
+    }
+  } catch (error) { /* Editing remains available while capabilities are offline. */ }
+  if (UI.active(meta)) setExportStatus(`${UI.phase(meta)} · ${Math.round((meta.progress || 0) * 100)}%`, "working");
+  else if (UI.stopped(meta)) setExportStatus("Processing stopped. Saved work is preserved; use Continue processing under More.", "error");
+  else if (meta.export_needs_update) setExportStatus("Edits saved. Export video to update your highlights.", "ready");
+  await readSavedShots(meta, {seek: loadedTimelineMeta === null});
+  syncJobState();
+  scheduleStatusCheck();
 }
+
+window.addEventListener("pagehide", () => { clearTimeout(statusTimer); });
+window.addEventListener("pageshow", (event) => { if (event.persisted) refreshJobStatus(); });
+window.addEventListener("snooker:work-changed", (event) => {
+  if (event.detail.jobId === jobId) refreshJobStatus();
+});
 
 function seekTo(t) {
   if (!Number.isFinite(t)) return;
@@ -331,22 +493,44 @@ function currentShot() {
 }
 
 shotList.addEventListener("click", (e) => {
+  if (!e.target.closest(".shot-open")) return;
   const li = e.target.closest("li[data-id]");
   if (!li) return;
   activeId = Number(li.dataset.id);
+  video.pause();
+  playbackStopAt = null;
   const s = currentShot();
   if (s) seekTo(s.clip_start);
-  sourceEditor.open = true;
+  setEditorView("source", true);
   render();
+});
+
+shotList.addEventListener("keydown", (event) => {
+  const button = event.target.closest(".shot-open");
+  if (!button || !["j", "k", "ArrowDown", "ArrowUp"].includes(event.key)) return;
+  event.preventDefault();
+  const list = visibleShots();
+  const index = list.findIndex((shot) => shot.shot_id === Number(button.closest("[data-id]").dataset.id));
+  const next = list[index + (["j", "ArrowDown"].includes(event.key) ? 1 : -1)];
+  if (!next) return;
+  activeId = next.shot_id;
+  video.pause();
+  playbackStopAt = null;
+  seekTo(next.clip_start);
+  setEditorView("source", true);
+  render();
+  shotList.querySelector(`li[data-id="${next.shot_id}"] .shot-open`)?.focus({preventScroll: true});
 });
 
 timeline.addEventListener("click", (e) => {
   const seg = e.target.closest(".seg[data-id]");
   if (!seg) return;
   activeId = Number(seg.dataset.id);
+  video.pause();
+  playbackStopAt = null;
   const s = currentShot();
   if (s) seekTo(s.clip_start);
-  sourceEditor.open = true;
+  setEditorView("source", true);
   render();
 });
 
@@ -377,135 +561,139 @@ video.addEventListener("timeupdate", () => {
   }
 });
 
+function markReviewChanged(message) {
+  metadataEpoch += 1;
+  meta.export_needs_update = true;
+  meta.download_url = null;
+  setExportStatus(`${message} Export video to update your highlights.`, "ready");
+  syncJobState();
+}
+
+async function reviewRequest(path, options, message, {refreshShots = false, missingMessage = ''} = {}) {
+  if (editBusy || exportBusy || analysisRequestBusy || timelineBusy || timelineRefreshRequired || UI.active(meta)) return null;
+  editBusy = true;
+  metadataEpoch += 1;
+  syncJobState();
+  let saved = false;
+  try {
+    const response = await fetch(path, options);
+    if (!response.ok) {
+      let detail = "Your change could not be saved. Try again.";
+      try { detail = (await response.json()).detail || detail; } catch (error) { /* Keep a readable fallback. */ }
+      if(response.status===404 && missingMessage) detail=missingMessage;
+      throw new Error(detail);
+    }
+    const data = await response.json();
+    saved = true;
+    if(data.export_needs_update!==false) markReviewChanged(message);
+    if (Array.isArray(data.shots)) shots=data.shots;
+    else if (refreshShots) {
+      timelineRefreshRequired = true;
+      const stateResponse = await fetch(`/api/jobs/${jobId}`);
+      if (stateResponse.ok) meta = await stateResponse.json();
+      if (!await readSavedShots(meta)) throw new Error("Could not refresh saved shots");
+    }
+    else shots = shots.map((shot) => shot.shot_id === data.shot_id ? data : shot);
+    showToast(message);
+    render();
+    return data;
+  } catch (error) {
+    showToast(saved ? "Change saved. Reconnecting to refresh your shot list…" : error.message || "The change could not be saved. Your saved shots are unchanged.");
+    return null;
+  } finally {
+    editBusy = false;
+    syncJobState();
+    // A rejected edit may mean another tab started processing. Refresh once,
+    // then follow an active worker without reloading either media element.
+    refreshJobStatus();
+  }
+}
+
+const jsonRequest = (body, method = "POST") => ({method, headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+
 async function applyBounds() {
-  const s = currentShot();
-  if (!s) return;
-  const body = {
+  const shot = currentShot();
+  if (!shot) return;
+  await reviewRequest(`/api/jobs/${jobId}/shots/${shot.shot_id}`, jsonRequest({
     clip_start: Number(document.getElementById("edit-start").value),
     cue_strike: Number(document.getElementById("edit-strike").value),
     clip_end: Number(document.getElementById("edit-end").value),
-  };
-  const res = await fetch(`/api/jobs/${jobId}/shots/${s.shot_id}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) {
-    showToast("Update failed");
-    return;
-  }
-  const updated = await res.json();
-  shots = shots.map((x) => (x.shot_id === updated.shot_id ? updated : x));
-  showToast("Boundaries saved");
-  render();
+  }, "PATCH"), "Trim saved.");
 }
-
 document.getElementById("apply-bounds").addEventListener("click", applyBounds);
 
+async function applyEndTrim(single=false,reset=false) {
+  const shot=currentShot();
+  if(single&&!shot)return;
+  try {
+    const body=window.snookerEndTrim.payload({normal:document.getElementById(single?'shot-end-trim':'end-trim-normal').value,
+      long:document.getElementById('end-trim-long').value,threshold:document.getElementById('end-trim-threshold').value,
+      ...(single?{shotId:shot.shot_id}:{}),reset});
+    const data=await reviewRequest(`/api/jobs/${jobId}/trim-ends`,jsonRequest(body),reset?'Previous endings restored.':'End trim saved.',
+      {missingMessage:'Restart the app server to enable saved end trimming.'});
+    if(data) {
+      const message=window.snookerEndTrim.message(data,reset);
+      document.getElementById('end-trim-feedback').textContent=message;
+      showToast(message);
+      if(data.export_needs_update)setExportStatus(`${message} Export video to update your highlights.`,'ready');
+    }
+  }catch(error){showToast(error.message);}
+}
+document.getElementById('apply-shot-end-trim').addEventListener('click',()=>applyEndTrim(true));
+document.getElementById('reset-shot-end-trim').addEventListener('click',()=>applyEndTrim(true,true));
+document.getElementById('apply-all-end-trim').addEventListener('click',()=>applyEndTrim());
+document.getElementById('reset-all-end-trim').addEventListener('click',()=>applyEndTrim(false,true));
+
 document.getElementById("mark-replay").addEventListener("click", async () => {
-  const s = currentShot();
-  if (!s) return;
-  const res = await fetch(`/api/jobs/${jobId}/shots/${s.shot_id}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ possible_replay: !s.possible_replay, included: s.possible_replay ? s.included : false }),
-  });
-  if (!res.ok) {
-    showToast("Update failed");
-    return;
-  }
-  const updated = await res.json();
-  shots = shots.map((x) => (x.shot_id === updated.shot_id ? updated : x));
-  render();
+  const shot = currentShot();
+  if (!shot) return;
+  await reviewRequest(`/api/jobs/${jobId}/shots/${shot.shot_id}`, jsonRequest({
+    possible_replay: !shot.possible_replay, included: shot.possible_replay ? shot.included : false,
+  }, "PATCH"), "Replay selection saved.");
 });
 
-document.getElementById("toggle-include").addEventListener("click", async () => {
-  const s = currentShot();
-  if (!s) return;
-  const res = await fetch(`/api/jobs/${jobId}/shots/${s.shot_id}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ included: !s.included }),
-  });
-  if (!res.ok) {
-    showToast("Update failed");
-    return;
-  }
-  const updated = await res.json();
-  shots = shots.map((x) => (x.shot_id === updated.shot_id ? updated : x));
-  render();
+async function setShotIncluded(shot, included) {
+  const hadFocus = document.activeElement?.matches(`.shot-include[data-shot-id="${shot.shot_id}"]`);
+  const updated = await reviewRequest(`/api/jobs/${jobId}/shots/${shot.shot_id}`, jsonRequest({included}, "PATCH"), "Selection saved.");
+  if (hadFocus) (shotList.querySelector(`.shot-include[data-shot-id="${shot.shot_id}"]`) || shotFilter).focus({preventScroll: true});
+  return updated;
+}
+document.getElementById("toggle-include").addEventListener("click", () => {
+  const shot = currentShot();
+  if (shot) setShotIncluded(shot, !shot.included);
+});
+shotList.addEventListener("change", async (event) => {
+  const checkbox = event.target.closest(".shot-include");
+  if (!checkbox) return;
+  const shot = shots.find((item) => item.shot_id === Number(checkbox.dataset.shotId));
+  const updated = await setShotIncluded(shot, checkbox.checked);
+  if (!updated && checkbox.isConnected) checkbox.checked = shot.included;
 });
 
 document.getElementById("delete-shot").addEventListener("click", async () => {
-  const s = currentShot();
-  if (!s) return;
-  if (!confirm(`Delete shot ${s.shot_id}?`)) return;
-  await fetch(`/api/jobs/${jobId}/shots/${s.shot_id}`, { method: "DELETE" });
-  shots = shots.filter((x) => x.shot_id !== s.shot_id);
-  activeId = shots[0]?.shot_id ?? null;
-  // reload to renumber
-  await load();
-  showToast("Shot deleted");
+  const shot = currentShot();
+  if (!shot || !confirm(`Delete shot ${shot.shot_id}?`)) return;
+  await reviewRequest(`/api/jobs/${jobId}/shots/${shot.shot_id}`, {method: "DELETE"}, "Shot deleted.", {refreshShots: true});
 });
 
-document.getElementById("split-shot").addEventListener("click", async () => {
-  const s = currentShot();
-  if (!s) return;
-  const at = video.currentTime;
-  const res = await fetch(`/api/jobs/${jobId}/shots/${s.shot_id}/split`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ at_time: at }),
-  });
-  if (!res.ok) {
-    showToast("Split failed: " + (await res.text()));
-    return;
-  }
-  await load();
-  showToast("Shot split");
+document.getElementById("split-shot").addEventListener("click", () => {
+  const shot = currentShot();
+  if (shot) reviewRequest(`/api/jobs/${jobId}/shots/${shot.shot_id}/split`, jsonRequest({at_time: video.currentTime}), "Shot split.", {refreshShots: true});
 });
 
-document.getElementById("merge-next").addEventListener("click", async () => {
-  const s = currentShot();
-  if (!s) return;
-  const idx = shots.findIndex((x) => x.shot_id === s.shot_id);
-  if (idx < 0 || idx >= shots.length - 1) {
-    showToast("No next shot to merge");
-    return;
-  }
-  const next = shots[idx + 1];
-  const res = await fetch(`/api/jobs/${jobId}/shots/merge`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ shot_ids: [s.shot_id, next.shot_id] }),
-  });
-  if (!res.ok) {
-    showToast("Merge failed: " + (await res.text()));
-    return;
-  }
-  await load();
-  showToast("Shots merged");
+document.getElementById("merge-next").addEventListener("click", () => {
+  const shot = currentShot();
+  if (!shot) return;
+  const index = shots.findIndex((item) => item.shot_id === shot.shot_id);
+  const next = shots[index + 1];
+  if (!next) { showToast("No next shot to merge"); return; }
+  reviewRequest(`/api/jobs/${jobId}/shots/merge`, jsonRequest({shot_ids: [shot.shot_id, next.shot_id]}), "Shots merged.", {refreshShots: true});
 });
 
-document.getElementById("add-at-playhead").addEventListener("click", async () => {
-  const t = video.currentTime;
-  const body = {
-    cue_strike: t,
-    clip_start: Math.max(0, t - 2),
-    clip_end: t + 4,
-    shot_confidence: 1.0,
-  };
-  const res = await fetch(`/api/jobs/${jobId}/shots`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) {
-    showToast("Add failed");
-    return;
-  }
-  await load();
-  showToast("Shot added");
+document.getElementById("add-at-playhead").addEventListener("click", () => {
+  setEditorView("source");
+  const strike = pendingSeek ?? video.currentTime;
+  reviewRequest(`/api/jobs/${jobId}/shots`, jsonRequest({cue_strike: strike, clip_start: Math.max(0, strike - 2), clip_end: strike + 4, shot_confidence: 1}), "Shot added.", {refreshShots: true});
 });
 
 openExportBtn.addEventListener("click", async () => {
@@ -550,13 +738,17 @@ function downloadArtifact(url) {
 }
 
 async function runExport({ combined, clips, button }) {
+  if (exportBusy || editBusy || analysisRequestBusy || timelineBusy || timelineRefreshRequired || UI.active(meta)) return;
   const originalLabel = button.textContent;
+  exportBusy = true;
+  metadataEpoch += 1;
+  render();
   button.disabled = true;
   exportCombinedBtn.disabled = true;
   exportClipsBtn.disabled = true;
   combinedDownloadLink.classList.add("hidden");
   combinedDownloadLink.removeAttribute("href");
-  button.textContent = combined ? "Combining selected shots..." : "Exporting clips...";
+  button.textContent = "Exporting…";
   setExportStatus(
     combined
       ? "Rendering one continuous video from included shots..."
@@ -583,6 +775,10 @@ async function runExport({ combined, clips, button }) {
     }
 
     const data = await res.json();
+    if (data.status === "paused") {
+      setExportStatus("Export paused. Use Resume in Current work to finish.", "ready");
+      return;
+    }
     const count = Number.isFinite(data.clip_count)
       ? data.clip_count
       : (data.clips || []).length;
@@ -602,9 +798,14 @@ async function runExport({ combined, clips, button }) {
     showToast("Export failed: " + err.message);
     setExportStatus("Export failed; check the analysis log for details", "error");
   } finally {
+    exportBusy = false;
     button.textContent = originalLabel;
-    exportCombinedBtn.disabled = false;
-    exportClipsBtn.disabled = false;
+    try {
+      const response = await fetch(`/api/jobs/${jobId}`);
+      if (response.ok) meta = await response.json();
+    } catch (error) { /* Keep the saved shot list while the connection recovers. */ }
+    render();
+    scheduleStatusCheck();
   }
 }
 
@@ -627,58 +828,59 @@ document.getElementById("save-labels-btn").addEventListener("click", () => {
   showToast("Labels download started");
 });
 
-document.getElementById("restart-analysis-btn").addEventListener("click", async () => {
-  if (!confirm(`Restart analysis for job ${jobId}? Saved checkpoints and your manual edits will be preserved.`)) return;
-  const btn = document.getElementById("restart-analysis-btn");
-  btn.disabled = true;
-  showToast("Restarting analysis...");
-  setExportStatus("Restarting analysis from last checkpoint...", "working");
-
+async function runSavedAnalysis(action) {
+  if (action === "restart" && !confirm(`Restart analysis for job ${jobId}? Saved checkpoints and your manual edits will be preserved.`)) return;
+  if (analysisRequestBusy || editBusy || exportBusy || timelineBusy || timelineRefreshRequired || UI.active(meta)) return;
+  analysisRequestBusy = true;
+  metadataEpoch += 1;
+  syncJobState();
+  setExportStatus("Resuming processing from the last saved checkpoint…", "working");
   try {
-    const res = await fetch(`/api/jobs/${jobId}/restart`, { method: "POST" });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.detail || err.message || "Failed to restart analysis");
+    const response = await fetch(`/api/jobs/${jobId}/${action}`, {method: "POST"});
+    if (!response.ok) {
+      const detail = await response.json();
+      throw new Error(detail.detail || "Could not start processing");
     }
-    showToast("Analysis restarted");
-    const poll = setInterval(async () => {
-      const pRes = await fetch(`/api/jobs/${jobId}/progress`);
-      if (!pRes.ok) return;
-      const progressMeta = await pRes.json();
-      setExportStatus(`Analyzing: ${progressMeta.status} (${(progressMeta.progress * 100 || 0).toFixed(0)}%) - ${progressMeta.message || ""}`, "working");
-      if (["ready_for_review", "completed", "failed"].includes(progressMeta.status)) {
-        clearInterval(poll);
-        btn.disabled = false;
-        if (progressMeta.status === "failed") {
-          showToast(`Analysis failed: ${progressMeta.error || progressMeta.message}`);
-          setExportStatus(`Analysis failed: ${progressMeta.error || progressMeta.message}`, "error");
-        } else {
-          showToast("Analysis complete — reloading timeline...");
-          setExportStatus("Analysis complete", "ready");
-          await load();
-        }
-      }
-    }, 1500);
-  } catch (err) {
-    btn.disabled = false;
-    showToast(`Could not restart: ${err.message}`);
-    setExportStatus(`Restart error: ${err.message}`, "error");
+    showToast(action === "continue" ? "Continuing saved work…" : "Analysis restarted");
+  } catch (error) {
+    setExportStatus(error.message || "Could not start processing", "error");
+  } finally {
+    analysisRequestBusy = false;
+    await refreshJobStatus();
   }
+}
+
+document.getElementById("restart-analysis-btn").addEventListener("click", () => runSavedAnalysis("restart"));
+document.getElementById("continue-analysis-btn").addEventListener("click", () => runSavedAnalysis("continue"));
+document.getElementById("points-highlights-btn").addEventListener("click", async () => {
+  await window.snookerPoints.open(jobId, {
+    title: UI.title(meta),
+    onUpdate: (state) => setExportStatus(state.message, state.state === "error" ? "error" : ""),
+  });
 });
 
 // Keyboard shortcuts
 document.addEventListener("keydown", (e) => {
-  if (e.target.matches("input, textarea, select")) return;
-  const idx = shots.findIndex((s) => s.shot_id === activeId);
+  if (e.ctrlKey || e.metaKey || e.altKey || e.target.matches("input, textarea, select, button, summary, a")) return;
+  if (currentEditorView !== "source" && ["a", "r", "x", "t", "m", "delete", "i", "o", "s"].includes(e.key.toLowerCase())) {
+    showToast("Select a shot or open Source & trim to edit it.");
+    return;
+  }
+  const filtered = visibleShots();
+  const idx = filtered.findIndex((s) => s.shot_id === activeId);
   if (e.key === "j" || e.key === "ArrowDown") {
-    if (idx < shots.length - 1) {
-      activeId = shots[idx + 1].shot_id;
+    e.preventDefault();
+    if (idx < filtered.length - 1) {
+      activeId = filtered[idx + 1].shot_id;
+      setEditorView("source", true);
       seekTo(currentShot().clip_start);
       render();
     }
   } else if (e.key === "k" || e.key === "ArrowUp") {
+    e.preventDefault();
     if (idx > 0) {
-      activeId = shots[idx - 1].shot_id;
+      activeId = filtered[idx - 1].shot_id;
+      setEditorView("source", true);
       seekTo(currentShot().clip_start);
       render();
     }
@@ -696,7 +898,7 @@ document.addEventListener("keydown", (e) => {
     document.getElementById("merge-next").click();
   } else if (e.key === " " && !e.repeat) {
     e.preventDefault();
-    if (sourceEditor.open) {
+    if (currentEditorView === "source") {
       if (video.paused) video.play();
       else video.pause();
     } else {
@@ -713,4 +915,13 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-load();
+document.addEventListener("click", (event) => {
+  document.querySelectorAll(".menu[open]").forEach((menu) => { if (!menu.contains(event.target)) menu.open = false; });
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") document.querySelectorAll(".menu[open]").forEach((menu) => { menu.open = false; menu.querySelector("summary").focus(); });
+});
+load().catch(() => {
+  setExportStatus("Unable to load the editor. Check the app connection and reload.", "error");
+  scheduleStatusCheck();
+});

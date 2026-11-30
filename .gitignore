@@ -22,6 +22,7 @@ data/test_tmp/
 data/debug_user_cases/
 data/editor_audit/
 data/*.log
+data/capcut_installation.json
 models/*.pt
 models/*.onnx
 models/*.pth
@@ -40,3 +41,10 @@ Thumbs.db
 .idea/
 .vscode/
 *.log
+apps/android/.gradle/
+apps/android/local.properties
+apps/android/vendor/
+apps/android/app/src/main/jniLibs/
+apps/android/app/src/main/python/generated/
+*.apk
+*.aab
