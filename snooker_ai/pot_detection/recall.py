@@ -1,5 +1,5 @@
 """Score changes can request a visual check, never manufacture a cue strike."""
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 
 import numpy as np
 
@@ -18,6 +18,8 @@ def scoring_gap_proposals(readings: list[ScoreReading], shots: list[ShotRecord],
     live = sorted((shot for shot in shots if not shot.possible_replay),
                   key=lambda shot: shot.cue_strike_timestamp)
     times = [shot.cue_strike_timestamp for shot in live]
+    ordered_readings = sorted(readings, key=lambda reading: reading.t)
+    reading_times = [reading.t for reading in ordered_readings]
     assigned = set()
     proposals = []
     def assign(index, update, points):
@@ -37,22 +39,33 @@ def scoring_gap_proposals(readings: list[ScoreReading], shots: list[ShotRecord],
                 or not 1 <= max(delta) <= 7 or after.start-before.end > max(lookback, score_delay)):
             continue
         index = bisect_right(times, after.start-.2)-1
+        points = max(delta)
+        wrong_turn = False
+        if index >= 0 and points < 4:
+            strike = times[index]
+            prior = ordered_readings[bisect_left(reading_times, strike-2):
+                                     bisect_left(reading_times, strike-.05)]
+            turns = [r.active_player for r in prior if r.active_player is not None
+                     and (r.left, r.right, r.layout) == (before.left, before.right, before.layout)]
+            # A one-to-three-point increase cannot be the opponent's foul
+            # award. A later stroke may be hidden by a replay or cutaway.
+            wrong_turn = len(turns) >= 2 and turns[-2:] == [delta.index(0)] * 2
         # The scoreboard may be absent during a close-up or wait for a foul
         # decision. Associate that delayed update once with the latest observed
         # stroke, without widening the visual search or reusing an earlier pot.
         # A baseline after the stroke must still be the immediately preceding
         # score: intervening updates/corrections cannot be bridged.
-        if (index >= 0 and index not in assigned
+        if (index >= 0 and index not in assigned and not wrong_turn
                 and after.start-times[index] <= max(lookback, score_delay)
                 and baseline_starts[run_index] <= times[index] <= before.end):
-            assign(index, after.start, max(delta))
+            assign(index, after.start, points)
             continue
         if after.start-before.end > lookback:
             # A long overlay absence can corroborate an existing contact. It
             # cannot create an unobserved stroke or widen the visual search.
             continue
-        if index >= 0 and after.start-times[index] <= lookback and index not in assigned:
-            assign(index, after.start, max(delta))
+        if index >= 0 and after.start-times[index] <= lookback and index not in assigned and not wrong_turn:
+            assign(index, after.start, points)
             continue
         lower = max(0., after.start-lookback)
         if index >= 0:
@@ -63,7 +76,7 @@ def scoring_gap_proposals(readings: list[ScoreReading], shots: list[ShotRecord],
         proposals.append(StrikeCandidate(timestamp=max(lower, after.start-3.), confidence=.5,
             uncertainty_start=lower, uncertainty_end=upper,
             evidence={'sparse_proposal':1., 'score_assisted_proposal':1.,
-                      'score_update_time':after.start, 'score_delta':float(max(delta))}))
+                      'score_update_time':after.start, 'score_delta':float(points)}))
     return proposals
 
 

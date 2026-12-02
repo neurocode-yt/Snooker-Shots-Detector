@@ -3,6 +3,7 @@
 from dataclasses import asdict
 import hashlib
 import json
+from math import ceil
 from pathlib import Path
 
 import cv2
@@ -20,7 +21,7 @@ def score_signature(source, duration, config):
     return hashlib.sha256(
         json.dumps(
             [
-                7,
+                8,
                 str(source.resolve()),
                 stat.st_size,
                 stat.st_mtime_ns,
@@ -65,6 +66,9 @@ def scan_source_scores(source, duration, config, directory, progress=None):
     if saved.get("complete"):
         return readings
     period = 1 / max(0.5, float(config.get("pot_selection.sample_fps", 2)))
+    # Check the short rack wipe between OCR samples. Subdivide the score
+    # period so the additional frames never move the configured score clock.
+    marker_period = period / max(1, ceil(period / .25))
     next_sample = float(saved.get("next_sample", 0))
     markers = list(saved.get("replay_markers", []))
     complete = False
@@ -97,21 +101,27 @@ def scan_source_scores(source, duration, config, directory, progress=None):
             to_source=lambda t: t,
             start_time=next_sample,
             end_time=duration,
-            sample_period=period,
+            sample_period=marker_period,
             next_sample_time=next_sample,
             presentation_timestamps=True,
         )
-        for count, (_, t, image) in enumerate(stream, 1):
+        score_samples = 0
+        for _, t, image in stream:
             check_pause()
-            reading = reader.read(image, t)
-            if reading is not None:
-                readings.append(reading)
-            graphic = ViewClassifier.replay_stinger_signature(image)
-            if graphic:
+            due = t + 1e-6 >= next_sample
+            if due:
+                reading = reader.read(image, t)
+                if reading is not None:
+                    readings.append(reading)
+                graphic = ViewClassifier.replay_stinger_signature(image)
+                while next_sample <= t + 1e-6:
+                    next_sample += period
+                score_samples += 1
+            else:
+                graphic = ViewClassifier.uk_rack_replay_signature(image)
+            if graphic and (not markers or t > markers[-1]['t'] + 1e-6):
                 markers.append({"t": t, "appearance_signature": graphic})
-            while next_sample <= t + 1e-6:
-                next_sample += period
-            if count % 120 == 0:
+            if due and score_samples % 120 == 0:
                 checkpoint()
                 if progress:
                     progress(

@@ -76,6 +76,27 @@ def test_identical_score_on_return_from_cutaway_retains_the_stroke_baseline():
     assert scoring_gap_proposals(samples, [existing(10)], 60) == []
 
 
+def test_a_later_red_cannot_be_assigned_to_the_opponents_safety():
+    samples = (readings((57, 0), active=0, start=3647, end=3658)
+               + readings((57, 0), active=1, start=3660, end=3661)
+               + readings((57, 0), active=1, start=3670, end=3672)
+               + readings((57, 1), active=1, start=3672.5, end=3674))
+    matched = {}
+    proposals = scoring_gap_proposals(samples, [existing(3650.98)], 3700, matched_updates=matched)
+    assert matched == {}
+    assert len(proposals) == 1
+    assert proposals[0].evidence["score_update_time"] == 3672.5
+    assert not SegmentBuilder._candidate_supported(proposals[0])
+
+
+def test_an_opponents_foul_award_can_still_be_assigned_to_the_previous_stroke():
+    samples = (readings((57, 0), active=0, start=8, end=14)
+               + readings((57, 4), active=1, start=15, end=18))
+    matched = {}
+    assert scoring_gap_proposals(samples, [existing(10)], 60, matched_updates=matched) == []
+    assert matched[10]["score_delta"] == 4
+
+
 def object_rows():
     return [FrameFeatures(t=10+i/30,observation_fps=30,view_type='ball_closeup',
         table_confidence=.9,scoring_object_launch_count=1) for i in range(6)]

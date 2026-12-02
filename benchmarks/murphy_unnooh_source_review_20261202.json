@@ -1,5 +1,5 @@
 {
-  "name": "Murphy vs Un-Nooh source review of missed scoring strokes",
+  "name": "Murphy vs Un-Nooh scoring, safety and replay source review",
   "source_reviewed": true,
   "parent_job_id": "batch-9b7b7c85-46b0-4f91-a2f7-7534b8bf2eb1",
   "source_duration_seconds": 10297.536,
@@ -1413,7 +1413,7 @@
     {
       "review_id": "gap-51",
       "contact_interval": [
-        9878.4,
+        9877.76,
         9879.04
       ],
       "clip": [
@@ -1465,6 +1465,181 @@
       ],
       "player": 0,
       "reason": "A red departs on the stroke and the striker gains one point."
+    },
+    {
+      "review_id": "opening-1",
+      "contact_interval": [
+        289.72,
+        291.4
+      ],
+      "clip": [
+        287.76,
+        300.28
+      ],
+      "status": "no_pot",
+      "reason": "Thepchaiya breaks off in the wide camera. The overhead view shows the spread reds.",
+      "frame_bookend": "first"
+    },
+    {
+      "review_id": "safety-early",
+      "contact_interval": [
+        327.8,
+        328.6
+      ],
+      "clip": [
+        325.8,
+        335.32
+      ],
+      "status": "no_pot",
+      "reason": "Murphy sends the white across the table from the low angle. No score changes."
+    },
+    {
+      "review_id": "safety-2",
+      "contact_interval": [
+        394.12,
+        394.88
+      ],
+      "clip": [
+        392.12,
+        402.7
+      ],
+      "status": "no_pot",
+      "reason": "Murphy plays a safety in the low camera and the turn passes with the score unchanged."
+    },
+    {
+      "review_id": "safety-4",
+      "contact_interval": [
+        1126.6,
+        1127.36
+      ],
+      "clip": [
+        1124.6,
+        1134.88
+      ],
+      "status": "no_pot",
+      "reason": "Thepchaiya plays a red toward a cushion, then the turn passes without a score increase."
+    },
+    {
+      "review_id": "opening-2",
+      "contact_interval": [
+        1347.4,
+        1348.04
+      ],
+      "clip": [
+        1345.4,
+        1354.96
+      ],
+      "status": "no_pot",
+      "reason": "Murphy breaks off in the low camera immediately before the dissolve to overhead.",
+      "frame_bookend": "first"
+    },
+    {
+      "review_id": "safety-8",
+      "contact_interval": [
+        3136.84,
+        3137.6
+      ],
+      "clip": [
+        3134.84,
+        3145.84
+      ],
+      "status": "no_pot",
+      "reason": "Thepchaiya sends the white across the table and neither player scores."
+    },
+    {
+      "review_id": "safety-9",
+      "contact_interval": [
+        3650.6,
+        3651.36
+      ],
+      "clip": [
+        3648.6,
+        3658.2
+      ],
+      "status": "no_pot",
+      "reason": "Murphy plays a red toward the middle pocket. The red stays out and the turn passes."
+    },
+    {
+      "review_id": "opening-5",
+      "contact_interval": [
+        5200.36,
+        5200.84
+      ],
+      "clip": [
+        5198.2,
+        5208.88
+      ],
+      "status": "no_pot",
+      "reason": "Thepchaiya releases the white into the rack before the overhead dissolve.",
+      "frame_bookend": "first"
+    },
+    {
+      "review_id": "opening-7",
+      "contact_interval": [
+        7105.8,
+        7106.28
+      ],
+      "clip": [
+        7103.8,
+        7115.88
+      ],
+      "status": "no_pot",
+      "reason": "Thepchaiya breaks off in the close shot before the broadcast changes to overhead.",
+      "frame_bookend": "first"
+    },
+    {
+      "review_id": "opening-8",
+      "contact_interval": [
+        7834.24,
+        7835.2
+      ],
+      "clip": [
+        7832.24,
+        7841.44
+      ],
+      "status": "no_pot",
+      "reason": "The first break-off begins in the wide shot and the spread reds are visible after the dissolve.",
+      "frame_bookend": "first"
+    },
+    {
+      "review_id": "safety-18",
+      "contact_interval": [
+        8683.4,
+        8684.16
+      ],
+      "clip": [
+        8681.36,
+        8689.4
+      ],
+      "status": "no_pot",
+      "reason": "Thepchaiya sends the white away from the near red. No pot or score change follows."
+    },
+    {
+      "review_id": "opening-9",
+      "contact_interval": [
+        9574.8,
+        9575.28
+      ],
+      "clip": [
+        9572.76,
+        9583.88
+      ],
+      "status": "no_pot",
+      "reason": "Thepchaiya strikes the white into the reds during the close-up before the scoreboard appears.",
+      "frame_bookend": "first"
+    },
+    {
+      "review_id": "safety-19",
+      "contact_interval": [
+        9638.36,
+        9639.12
+      ],
+      "clip": [
+        9636.36,
+        9646.64
+      ],
+      "status": "no_pot",
+      "reason": "Thepchaiya plays across the table from the low angle. The score stays at zero as the turn passes."
     }
   ],
   "updates": [
@@ -1477,8 +1652,214 @@
       ],
       "status": "pot",
       "reason": "The preceding colour is complete before the next black. Shorten its tail so the new stroke appears once."
+    },
+    {
+      "shot_id": 69,
+      "strike": 2485.6800000000003,
+      "status": "pot",
+      "reason": "The live red scores before the overhead replay. The one-point update is visible after the replay.",
+      "score_before": [
+        0,
+        12
+      ],
+      "score_after": [
+        0,
+        13
+      ],
+      "score_delta": [
+        0,
+        1
+      ],
+      "score_update_time": 2499.0,
+      "points": 1,
+      "player": 1
+    },
+    {
+      "shot_id": 114,
+      "strike": 3594.76,
+      "status": "pot",
+      "reason": "The live red scores before the replay wipe. The one-point update is visible after the replay.",
+      "score_before": [
+        52,
+        0
+      ],
+      "score_after": [
+        53,
+        0
+      ],
+      "score_delta": [
+        1,
+        0
+      ],
+      "score_update_time": 3610.52,
+      "points": 1,
+      "player": 0
+    },
+    {
+      "shot_id": 34,
+      "strike": 1435.0,
+      "status": "no_pot",
+      "reason": "The source shows the stroke and resulting ball positions with no pot. No points are added."
+    },
+    {
+      "shot_id": 56,
+      "strike": 1942.92,
+      "status": "no_pot",
+      "reason": "The source shows the stroke and resulting ball positions with no pot. No points are added."
+    },
+    {
+      "shot_id": 64,
+      "strike": 2156.6800000000003,
+      "status": "no_pot",
+      "reason": "The source shows the stroke and resulting ball positions with no pot. No points are added."
+    },
+    {
+      "shot_id": 97,
+      "strike": 3088.52,
+      "status": "no_pot",
+      "reason": "The source shows the stroke and resulting ball positions with no pot. No points are added."
+    },
+    {
+      "shot_id": 164,
+      "strike": 5917.16,
+      "status": "no_pot",
+      "reason": "The source shows the stroke and resulting ball positions with no pot. No points are added."
+    },
+    {
+      "shot_id": 165,
+      "strike": 6022.56,
+      "status": "no_pot",
+      "reason": "The source shows the stroke and resulting ball positions with no pot. No points are added."
+    },
+    {
+      "shot_id": 217,
+      "strike": 7483.84,
+      "status": "no_pot",
+      "reason": "The source shows the stroke and resulting ball positions with no pot. No points are added."
+    },
+    {
+      "shot_id": 229,
+      "strike": 7655.360000000001,
+      "status": "no_pot",
+      "reason": "The source shows the stroke and resulting ball positions with no pot. No points are added."
+    },
+    {
+      "shot_id": 278,
+      "strike": 9391.84,
+      "status": "no_pot",
+      "reason": "The source shows the stroke and resulting ball positions with no pot. No points are added."
+    },
+    {
+      "shot_id": 297,
+      "strike": 10027.76,
+      "status": "no_pot",
+      "reason": "The source shows the stroke and resulting ball positions with no pot. No points are added."
     }
   ],
   "parent_analysis_sha256": "b58558c27bd525d6058ef428f0af43a3c2787c74f53454f85cda3e0c8e977b7a",
-  "source_sha256": "6e12870cff837b72ddd4f03bbcf85cbe9572da579486b749e456533488e82088"
+  "source_sha256": "6e12870cff837b72ddd4f03bbcf85cbe9572da579486b749e456533488e82088",
+  "removals": [
+    {
+      "shot_id": 35,
+      "strike": 1446.52,
+      "reason": "The source repeats a previously played stroke inside a broadcast replay."
+    },
+    {
+      "shot_id": 57,
+      "strike": 1953.68,
+      "reason": "The source repeats a previously played stroke inside a broadcast replay."
+    },
+    {
+      "shot_id": 70,
+      "strike": 2496.04,
+      "reason": "The source repeats a previously played stroke inside a broadcast replay."
+    },
+    {
+      "shot_id": 98,
+      "strike": 3123.36,
+      "reason": "The source repeats a previously played stroke inside a broadcast replay."
+    },
+    {
+      "shot_id": 115,
+      "strike": 3606.2000000000003,
+      "reason": "The source repeats a previously played stroke inside a broadcast replay."
+    },
+    {
+      "shot_id": 129,
+      "strike": 4029.7200000000003,
+      "reason": "The source repeats a previously played stroke inside a broadcast replay."
+    },
+    {
+      "shot_id": 117,
+      "strike": 3664.5600000000004,
+      "reason": "The source repeats a previously played stroke inside a broadcast replay."
+    },
+    {
+      "shot_id": 149,
+      "strike": 5666.72,
+      "reason": "The source repeats a previously played stroke inside a broadcast replay."
+    },
+    {
+      "shot_id": 176,
+      "strike": 6354.0,
+      "reason": "The source repeats a previously played stroke inside a broadcast replay."
+    },
+    {
+      "shot_id": 231,
+      "strike": 7871.56,
+      "reason": "The source repeats a previously played stroke inside a broadcast replay."
+    },
+    {
+      "shot_id": 238,
+      "strike": 8039.080000000001,
+      "reason": "The referee marks and lifts the stationary white. No player makes a stroke."
+    }
+  ],
+  "frames": [
+    {
+      "first_review_id": "opening-1",
+      "last_shot_id": 29
+    },
+    {
+      "first_review_id": "opening-2",
+      "last_review_id": "gap-14"
+    },
+    {
+      "first_shot_id": 64,
+      "last_shot_id": 96
+    },
+    {
+      "first_shot_id": 97,
+      "last_shot_id": 136
+    },
+    {
+      "first_review_id": "opening-5",
+      "last_shot_id": 164
+    },
+    {
+      "first_shot_id": 165,
+      "last_review_id": "gap-40"
+    },
+    {
+      "first_review_id": "opening-7",
+      "last_shot_id": 229
+    },
+    {
+      "first_review_id": "opening-8",
+      "last_shot_id": 278
+    },
+    {
+      "first_review_id": "opening-9",
+      "last_shot_id": 297
+    }
+  ],
+  "unshown_scoring_updates": [
+    {
+      "start": 3660.52,
+      "end": 3672.52,
+      "score_update_time": 3672.52,
+      "points": 1,
+      "reason": "The broadcast shows a replay and a player close-up, then returns after the red has been potted."
+    }
+  ]
 }

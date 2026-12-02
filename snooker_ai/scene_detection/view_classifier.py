@@ -139,6 +139,9 @@ class ViewClassifier:
         if blue:
             return blue
         hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+        rack = ViewClassifier._uk_rack_stinger(small, hsv)
+        if rack:
+            return rack
         if np.mean(hsv[:, :, 2] < 115) < .55:
             return []
         yellow = cv2.inRange(hsv, (15, 90, 140), (42, 255, 255)) > 0
@@ -165,6 +168,36 @@ class ViewClassifier:
             return []
         title = cv2.cvtColor(small[58:128, 106:214], cv2.COLOR_BGR2GRAY)
         return (cv2.resize(title, (16, 12)).astype(np.float32).ravel()/255).tolist()
+
+    @staticmethod
+    @lru_cache(maxsize=1)
+    def _uk_rack_templates() -> tuple[np.ndarray, ...]:
+        asset = Path(__file__).parent / "assets/uk_rack_wipe.png"
+        bank = cv2.imread(str(asset), cv2.IMREAD_GRAYSCALE)
+        if bank is None or bank.shape[1] != 96 or bank.shape[0] % 54:
+            return ()
+        return tuple(np.split(bank, bank.shape[0] // 54))
+
+    @staticmethod
+    def uk_rack_replay_signature(frame: np.ndarray) -> list[float]:
+        small = cv2.resize(frame, (320, 180))
+        return ViewClassifier._uk_rack_stinger(small, cv2.cvtColor(small, cv2.COLOR_BGR2HSV))
+
+    @staticmethod
+    def _uk_rack_stinger(small: np.ndarray, hsv: np.ndarray) -> list[float]:
+        """Identify the animated red rack and green field by full-frame geometry."""
+        hue, saturation, value = cv2.split(hsv)
+        red = ((hue < 10) | (hue > 170)) & (saturation > 170) & (value > 100)
+        if np.mean(red) < .14:
+            return []
+        green = (hue >= 28) & (hue <= 90) & (saturation > 120) & (value > 90)
+        if np.mean(green) < .15:
+            return []
+        graphic = cv2.resize(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY), (96, 54))
+        if any(float(cv2.matchTemplate(graphic, template, cv2.TM_CCOEFF_NORMED)[0, 0]) >= .86
+               for template in ViewClassifier._uk_rack_templates()):
+            return [6., 0., 0., 0., 0.] + [1.] * 192
+        return []
 
     @staticmethod
     @lru_cache(maxsize=1)
