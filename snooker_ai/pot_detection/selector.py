@@ -19,8 +19,8 @@ from snooker_ai.types import AnalysisResult, FrameFeatures, PotStatus, ShotRecor
 from snooker_ai.utils.persistence import atomic_text
 from snooker_ai.utils.video import open_capture, sampled_frames
 
-SELECTION_POLICY = 10
-_SCORE_SCAN_POLICY = 9  # Red turn arrows on paired score boxes.
+SELECTION_POLICY = 12
+_SCORE_SCAN_POLICY = 10  # Yellow name bars with white points and black turn arrows.
 
 
 @dataclass

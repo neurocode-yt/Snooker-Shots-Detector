@@ -245,6 +245,9 @@ class ScoreboardReader:
         top = max(0, int(h * 0.72) - 4)
         frame = frame[top:]
         hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+        yellow_bar = self._read_yellow_name_bar(hsv, h, t)
+        if yellow_bar is not None:
+            return yellow_bar
         found = self._pair(hsv, h, top)
         if found is not None:
             pair, bright = found
@@ -310,6 +313,67 @@ class ScoreboardReader:
             )
         return (self._read_outer_scores(frame, hsv, h, top, t)
                 or self._read_central_panel(frame, hsv, h, top, t))
+
+    def _read_yellow_name_bar(self, hsv: np.ndarray, height: int, t: float) -> ScoreReading | None:
+        """Read the white score boxes between yellow names and a teal frame counter."""
+        w = hsv.shape[1]
+        yellow = cv2.inRange(hsv, (18, 115, 170), (40, 255, 255))
+        left_rows = np.count_nonzero(yellow[:, round(w*.26):round(w*.35)], axis=1)
+        right_rows = np.count_nonzero(yellow[:, round(w*.65):round(w*.74)], axis=1)
+        rows = (left_rows > w*.06) & (right_rows > w*.06)
+        if np.count_nonzero(rows) < height*.012:
+            return None
+
+        white = cv2.inRange(hsv, (0, 0, 177), (179, 66, 255))
+        white[~rows] = 0
+        white[:, :round(w*.37)] = 0
+        white[:, round(w*.63):] = 0
+        pair = self._find_box_pair(white, height, w)
+        if pair is None:
+            return None
+        (lx, ly, lw, lh), (rx, ry, rw, rh) = pair
+        if abs(lw-rw) > max(lw, rw)*.20 or not .06*w <= rx-lx-lw <= .14*w:
+            return None
+        panel = hsv[max(ly, ry):min(ly+lh, ry+rh), lx+lw:rx]
+        teal = cv2.inRange(panel, (55, 75, 65), (105, 255, 225))
+        if np.mean(teal > 0) < .60:
+            return None
+
+        scores = []
+        turns = []
+        for side, (x, y, bw, bh) in enumerate(pair):
+            inset = max(1, round(bh*.07))
+            crop = hsv[y+inset:y+bh-inset, x+inset:x+bw-inset, 2]
+            alternatives = [read_digits((crop < threshold).astype(np.uint8)*255,
+                                        min_confidence=self.min_confidence)
+                            for threshold in (145, 165, 180)]
+            agreed = [item for item in alternatives if item is not None]
+            if len(agreed) < 2 or len({score for score, _ in agreed}) != 1:
+                return None
+            scores.append(max(agreed, key=lambda item: item[1]))
+
+            span = round(bh*.85)
+            x0, x1 = (max(0, x-span), x) if side == 0 else (x+bw, min(w, x+bw+span))
+            dark = (hsv[y:y+bh, x0:x1, 2] < 105).astype(np.uint8)*255
+            contours, _ = cv2.findContours(dark, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            turned = False
+            for contour in contours:
+                tx, ty, tw, th = cv2.boundingRect(contour)
+                if not (.20*bh <= tw <= .70*bh and .38*bh <= th <= .85*bh
+                        and abs(ty+th/2-bh/2) < .17*bh
+                        and .30 <= cv2.contourArea(contour)/(tw*th) <= .65):
+                    continue
+                shape = dark[ty:ty+th, tx:tx+tw]
+                band = max(1, tw//3)
+                outer, inner = (shape[:, :band], shape[:, -band:]) if side == 0 else (
+                    shape[:, -band:], shape[:, :band])
+                turned = np.count_nonzero(outer) < .65*np.count_nonzero(inner)
+                if turned:
+                    break
+            turns.append(turned)
+        active = turns.index(True) if sum(turns) == 1 else None
+        return ScoreReading(t, scores[0][0], scores[1][0], active,
+                            min(item[1] for item in scores), "yellow_name_bar")
 
     @staticmethod
     def _red_turn_arrow(area, height, side):
