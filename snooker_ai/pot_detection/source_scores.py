@@ -21,16 +21,15 @@ def score_signature(source, duration, config):
     return hashlib.sha256(
         json.dumps(
             [
-                8,
+                9,
                 str(source.resolve()),
                 stat.st_size,
                 stat.st_mtime_ns,
                 duration,
                 config.get("pot_selection.sample_fps", 2),
                 config.get("pot_selection.min_digit_confidence", 0.78),
-                hashlib.sha256(
-                    (Path(__file__).with_name("assets") / "score_digits.npz").read_bytes()
-                ).hexdigest(),
+                [hashlib.sha256((Path(__file__).with_name("assets") / name).read_bytes()).hexdigest()
+                 for name in ("score_digits.npz", "qualifying_score_digits.npz")],
             ]
         ).encode()
     ).hexdigest()

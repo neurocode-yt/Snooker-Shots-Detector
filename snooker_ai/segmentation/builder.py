@@ -589,6 +589,17 @@ class SegmentBuilder:
                         and abs(candidate.timestamp-evidence.get('opening_rack_timestamp', -10)) <= 3)
         scoring_object = (evidence.get("score_assisted_proposal", 0) >= .5
                           and evidence.get("score_supported_object_launch", 0) >= .5)
+        if "native_scoring_wide_launch" in evidence:
+            scoring_object = bool(
+                scoring_object
+                and evidence.get("score_wide_view_check", 0) >= .5
+                and evidence.get("native_scoring_wide_launch", 0) >= .5
+                and 1 <= evidence.get("score_delta", 0) <= 7
+                and evidence.get("contact_time_upper_bound", 0) >= .5
+                and 0 < candidate.timestamp - evidence.get("wide_launch_rest_time", -1) <= .25
+                and .11 <= evidence.get("object_launch_confirmation_time", 0) - candidate.timestamp <= .32
+                and evidence.get("wide_launch_travel_diameters", 0) >= 1.65
+            )
         if "native_scoring_white_reacquisition" in evidence:
             scoring_object = bool(scoring_object
                 and evidence.get("native_scoring_white_reacquisition", 0) >= .5

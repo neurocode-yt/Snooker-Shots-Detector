@@ -92,13 +92,22 @@ def _template_bank():
     )
 
 
+@lru_cache(maxsize=1)
+def _qualifying_template_bank():
+    asset = Path(__file__).with_name("assets") / "qualifying_score_digits.npz"
+    with np.load(asset, allow_pickle=False) as data:
+        return tuple(data[key] for key in ("digits", "images", "aspects", "holes"))
+
+
 @lru_cache(maxsize=2048)
-def _match_digit(shape: tuple, pixels: bytes):
+def _match_digit(shape: tuple, pixels: bytes, qualifying: bool = False):
     glyph = _glyph(np.frombuffer(pixels, dtype=np.uint8).reshape(shape))
     if glyph is None:
         return None
     image, aspect, holes = glyph
-    digits, targets, aspects, template_holes = _template_bank()
+    digits, targets, aspects, template_holes = (
+        _qualifying_template_bank() if qualifying else _template_bank()
+    )
     sums = targets.sum(axis=(1, 2)) + image.sum()
     values = (
         2 * np.minimum(targets, image).sum(axis=(1, 2)) / np.maximum(sums, 0.001)
@@ -112,7 +121,9 @@ def _match_digit(shape: tuple, pixels: bytes):
     return best, float(scores[best]), float(scores[best] - scores[order[-2]])
 
 
-def read_digits(mask: np.ndarray, *, min_confidence: float = 0.78) -> tuple[int, float] | None:
+def read_digits(
+    mask: np.ndarray, *, min_confidence: float = 0.78, qualifying: bool = False
+) -> tuple[int, float] | None:
     count, labels, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
     components = []
     for label in range(1, count):
@@ -131,7 +142,7 @@ def read_digits(mask: np.ndarray, *, min_confidence: float = 0.78) -> tuple[int,
     digits, confidences = [], []
     for _, label, (x, y, w, h) in components:
         pixels = (labels[y : y + h, x : x + w] == label).astype(np.uint8) * 255
-        match = _match_digit(pixels.shape, pixels.tobytes())
+        match = _match_digit(pixels.shape, pixels.tobytes(), qualifying)
         if match is None:
             return None
         best, confidence, margin = match
@@ -248,6 +259,9 @@ class ScoreboardReader:
         yellow_bar = self._read_yellow_name_bar(hsv, h, t)
         if yellow_bar is not None:
             return yellow_bar
+        qualifying_bar = self._qualifying_bar(hsv, h, top)
+        if qualifying_bar is not None:
+            return self._read_qualifying_bar(frame, hsv, t, qualifying_bar)
         found = self._pair(hsv, h, top)
         if found is not None:
             pair, bright = found
@@ -313,6 +327,55 @@ class ScoreboardReader:
             )
         return (self._read_outer_scores(frame, hsv, h, top, t)
                 or self._read_central_panel(frame, hsv, h, top, t))
+
+    @staticmethod
+    def _qualifying_bar(hsv, height, top):
+        """Locate the red frame counter and its flanking white point boxes."""
+        width = hsv.shape[1]
+        x0, x1 = round(width * .43), round(width * .57)
+        y0, y1 = max(0, round(height * .84) - top), round(height * .95) - top
+        center = hsv[y0:y1, x0:x1]
+        red = cv2.inRange(center, (0, 145, 115), (12, 255, 255)) | cv2.inRange(
+            center, (167, 145, 115), (179, 255, 255)
+        )
+        contours, _ = cv2.findContours(red, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        for contour in contours:
+            x, y, bw, bh = cv2.boundingRect(contour)
+            x, y = x + x0, y + y0
+            if not (.09 * width <= bw <= .115 * width and .035 * height <= bh <= .052 * height
+                    and 3.1 <= bw / bh <= 4.9 and abs(x + bw / 2 - width / 2) < .012 * width
+                    and cv2.contourArea(contour) >= .70 * bw * bh):
+                continue
+            half = round(bw * .14)
+            centers = (round(x - bw * .18), round(x + bw * 1.18))
+            inset = max(1, round(bh * .06))
+            crops = tuple((slice(y + inset, y + bh - 1), slice(c - half, c + half)) for c in centers)
+            if all(np.mean((hsv[crop][:, :, 1] < 70) & (hsv[crop][:, :, 2] > 175)) > .65
+                   for crop in crops):
+                return y, bh, crops
+        return None
+
+    def _read_qualifying_bar(self, frame, hsv, t, bar) -> ScoreReading | None:
+        y, bh, crops = bar
+        scores = []
+        for crop in crops:
+            gray = cv2.cvtColor(frame[crop], cv2.COLOR_BGR2GRAY)
+            agreed = [score for threshold in (120, 145, 170, 190)
+                      if (score := read_digits((gray < threshold).astype(np.uint8) * 255,
+                                               min_confidence=self.min_confidence,
+                                               qualifying=True)) is not None]
+            if len(agreed) < 2 or len({score for score, _ in agreed}) != 1:
+                return None
+            scores.append(max(agreed, key=lambda item: item[1]))
+
+        width = hsv.shape[1]
+        turns = []
+        for side, center in enumerate((.126, .874)):
+            x0, x1 = round(width * center - bh * .55), round(width * center + bh * .55)
+            turns.append(self._red_turn_arrow(hsv[y:y + bh, x0:x1], bh, 1 - side))
+        active = turns.index(True) if sum(turns) == 1 else None
+        return ScoreReading(t, scores[0][0], scores[1][0], active,
+                            min(item[1] for item in scores), "red_frame_counter")
 
     def _read_yellow_name_bar(self, hsv: np.ndarray, height: int, t: float) -> ScoreReading | None:
         """Read the white score boxes between yellow names and a teal frame counter."""

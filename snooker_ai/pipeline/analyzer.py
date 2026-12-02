@@ -47,6 +47,7 @@ from snooker_ai.segmentation.visual_tail import VisualTailDetector
 from snooker_ai.segmentation.portrait import PortraitCutawayDetector
 from snooker_ai.pot_detection.scoreboard import ScoreboardReader, ScoreReading
 from snooker_ai.pot_detection.recall import scoring_gap_proposals, scoring_object_contact, scoring_collision_contact
+from snooker_ai.pot_detection.wide_score_contact import scoring_wide_contact
 from snooker_ai.pot_detection.depth_launch import scoring_depth_contact
 from snooker_ai.pot_detection.white_reacquisition import scoring_white_contact
 from snooker_ai.pot_detection.source_scores import cached_source_markers, scan_source_scores
@@ -575,6 +576,8 @@ class Analyzer:
                    and c.evidence.get('score_update_time') == update for c in proposed):
                 continue
             contact = scoring_collision_contact(hint, observed)
+            if contact is None:
+                contact = scoring_wide_contact(source, hint, observed)
             if contact is None:
                 contact = scoring_white_contact(source, hint, observed, self.config)
             if contact is None:
@@ -2293,7 +2296,7 @@ class Analyzer:
         """Final clips also depend on segmentation settings, unlike features."""
         payload = {
             "analysis": self._analysis_signature(source),
-            "result_policy_version": 71,
+            "result_policy_version": 72,
             "visual_tail": self.config.get("visual_tail", {}),
             "segmentation": {
                 key: self.config.get(key) for key in ("modes", "confidence", "importance")

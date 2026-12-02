@@ -74,9 +74,14 @@ def scoring_gap_proposals(readings: list[ScoreReading], shots: list[ShotRecord],
         upper = min(duration, after.start-.2)
         if upper-lower < .5:
             continue
+        wide_view_check = all(
+            ordered_readings[bisect_left(reading_times, run.start)].layout == "red_frame_counter"
+            for run in (before, after)
+        )
         proposals.append(StrikeCandidate(timestamp=max(lower, after.start-3.), confidence=.5,
             uncertainty_start=lower, uncertainty_end=upper,
             evidence={'sparse_proposal':1., 'score_assisted_proposal':1.,
+                      'score_wide_view_check':float(wide_view_check),
                       'score_update_time':after.start, 'score_delta':float(points)}))
     return proposals
 
