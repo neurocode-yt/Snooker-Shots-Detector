@@ -187,7 +187,7 @@ def scoring_collision_contact(proposal: StrikeCandidate, features: list[FrameFea
                 'collision_address_score': addressed, 'collision_visible_rest': float(visible_rest),
                 'collision_hidden_rest': float(hidden_rest),
                 'object_launch_confirmation_time': post[-1].t})
-    cut_contacts = recover_near_cut_launches(rows)
+    cut_contacts = recover_near_cut_launches(rows, score_closeup=True)
     if cut_contacts:
         contact = cut_contacts[-1]
         contact.evidence.update(proposal.evidence)

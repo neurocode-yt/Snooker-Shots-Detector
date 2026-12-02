@@ -1,0 +1,1484 @@
+{
+  "name": "Murphy vs Un-Nooh source review of missed scoring strokes",
+  "source_reviewed": true,
+  "parent_job_id": "batch-9b7b7c85-46b0-4f91-a2f7-7534b8bf2eb1",
+  "source_duration_seconds": 10297.536,
+  "source_size_bytes": 2114649607,
+  "selection": "all",
+  "score_readings": 15296,
+  "score_layouts": [
+    "yellow_name_bar"
+  ],
+  "additions": [
+    {
+      "review_id": "gap-01",
+      "contact_interval": [
+        817.12,
+        817.2
+      ],
+      "clip": [
+        815.02,
+        823.88
+      ],
+      "status": "pot",
+      "points": 4,
+      "score_update_time": 825.52,
+      "score_before": [
+        20,
+        1
+      ],
+      "score_after": [
+        24,
+        1
+      ],
+      "score_delta": [
+        4,
+        0
+      ],
+      "player": 0,
+      "reason": "The white launches into the brown in the low camera and the striker gains four points."
+    },
+    {
+      "review_id": "gap-02",
+      "contact_interval": [
+        836.24,
+        836.4
+      ],
+      "clip": [
+        834.14,
+        840.42
+      ],
+      "status": "pot",
+      "points": 1,
+      "score_update_time": 840.0,
+      "score_before": [
+        24,
+        1
+      ],
+      "score_after": [
+        25,
+        1
+      ],
+      "score_delta": [
+        1,
+        0
+      ],
+      "player": 0,
+      "reason": "A red departs on the stroke and the striker gains one point."
+    },
+    {
+      "review_id": "gap-03",
+      "contact_interval": [
+        899.48,
+        899.6
+      ],
+      "clip": [
+        897.38,
+        905.42
+      ],
+      "status": "pot",
+      "points": 7,
+      "score_update_time": 905.0,
+      "score_before": [
+        32,
+        1
+      ],
+      "score_after": [
+        39,
+        1
+      ],
+      "score_delta": [
+        7,
+        0
+      ],
+      "player": 0,
+      "reason": "The black departs on the stroke and the striker gains seven points."
+    },
+    {
+      "review_id": "gap-04",
+      "contact_interval": [
+        913.32,
+        913.48
+      ],
+      "clip": [
+        911.22,
+        916.94
+      ],
+      "status": "pot",
+      "points": 1,
+      "score_update_time": 916.52,
+      "score_before": [
+        39,
+        1
+      ],
+      "score_after": [
+        40,
+        1
+      ],
+      "score_delta": [
+        1,
+        0
+      ],
+      "player": 0,
+      "reason": "A red departs on the stroke and the striker gains one point."
+    },
+    {
+      "review_id": "gap-05",
+      "contact_interval": [
+        956.2,
+        956.84
+      ],
+      "clip": [
+        954.1,
+        962.94
+      ],
+      "status": "pot",
+      "points": 7,
+      "score_update_time": 962.52,
+      "score_before": [
+        48,
+        1
+      ],
+      "score_after": [
+        55,
+        1
+      ],
+      "score_delta": [
+        7,
+        0
+      ],
+      "player": 0,
+      "reason": "The black departs on the stroke and the striker gains seven points."
+    },
+    {
+      "review_id": "gap-06",
+      "contact_interval": [
+        1078.6,
+        1079.64
+      ],
+      "clip": [
+        1076.5,
+        1083.42
+      ],
+      "status": "pot",
+      "points": 7,
+      "score_update_time": 1083.0,
+      "score_before": [
+        55,
+        8
+      ],
+      "score_after": [
+        55,
+        15
+      ],
+      "score_delta": [
+        0,
+        7
+      ],
+      "player": 1,
+      "reason": "The black departs on the stroke and the striker gains seven points."
+    },
+    {
+      "review_id": "gap-07",
+      "contact_interval": [
+        1490.96,
+        1491.6
+      ],
+      "clip": [
+        1489.72,
+        1496.42
+      ],
+      "status": "pot",
+      "points": 1,
+      "score_update_time": 1496.0,
+      "score_before": [
+        0,
+        12
+      ],
+      "score_after": [
+        0,
+        13
+      ],
+      "score_delta": [
+        0,
+        1
+      ],
+      "player": 1,
+      "reason": "A red departs on the stroke and the striker gains one point."
+    },
+    {
+      "review_id": "gap-08",
+      "contact_interval": [
+        1784.6,
+        1785.24
+      ],
+      "clip": [
+        1782.5,
+        1789.42
+      ],
+      "status": "pot",
+      "points": 7,
+      "score_update_time": 1789.0,
+      "score_before": [
+        25,
+        42
+      ],
+      "score_after": [
+        32,
+        42
+      ],
+      "score_delta": [
+        7,
+        0
+      ],
+      "player": 0,
+      "reason": "The black departs on the stroke and the striker gains seven points."
+    },
+    {
+      "review_id": "gap-09",
+      "contact_interval": [
+        1814.76,
+        1815.4
+      ],
+      "clip": [
+        1812.66,
+        1818.94
+      ],
+      "status": "pot",
+      "points": 1,
+      "score_update_time": 1818.52,
+      "score_before": [
+        32,
+        42
+      ],
+      "score_after": [
+        33,
+        42
+      ],
+      "score_delta": [
+        1,
+        0
+      ],
+      "player": 0,
+      "reason": "A red departs on the stroke and the striker gains one point."
+    },
+    {
+      "review_id": "gap-10",
+      "contact_interval": [
+        1829.48,
+        1830.12
+      ],
+      "clip": [
+        1827.38,
+        1834.94
+      ],
+      "status": "pot",
+      "points": 7,
+      "score_update_time": 1834.52,
+      "score_before": [
+        33,
+        42
+      ],
+      "score_after": [
+        40,
+        42
+      ],
+      "score_delta": [
+        7,
+        0
+      ],
+      "player": 0,
+      "reason": "The black departs on the stroke and the striker gains seven points."
+    },
+    {
+      "review_id": "gap-11",
+      "contact_interval": [
+        1841.6,
+        1842.24
+      ],
+      "clip": [
+        1839.5,
+        1846.42
+      ],
+      "status": "pot",
+      "points": 1,
+      "score_update_time": 1846.0,
+      "score_before": [
+        40,
+        42
+      ],
+      "score_after": [
+        41,
+        42
+      ],
+      "score_delta": [
+        1,
+        0
+      ],
+      "player": 0,
+      "reason": "A red departs on the stroke and the striker gains one point."
+    },
+    {
+      "review_id": "gap-12",
+      "contact_interval": [
+        1854.32,
+        1854.96
+      ],
+      "clip": [
+        1852.22,
+        1860.42
+      ],
+      "status": "pot",
+      "points": 7,
+      "score_update_time": 1860.0,
+      "score_before": [
+        41,
+        42
+      ],
+      "score_after": [
+        48,
+        42
+      ],
+      "score_delta": [
+        7,
+        0
+      ],
+      "player": 0,
+      "reason": "The black departs on the stroke and the striker gains seven points."
+    },
+    {
+      "review_id": "gap-13",
+      "contact_interval": [
+        2046.12,
+        2046.76
+      ],
+      "clip": [
+        2044.02,
+        2050.94
+      ],
+      "status": "pot",
+      "points": 6,
+      "score_update_time": 2050.52,
+      "score_before": [
+        64,
+        63
+      ],
+      "score_after": [
+        64,
+        69
+      ],
+      "score_delta": [
+        0,
+        6
+      ],
+      "player": 1,
+      "reason": "The pink departs on the stroke and the striker gains six points."
+    },
+    {
+      "review_id": "gap-14",
+      "contact_interval": [
+        2057.04,
+        2057.68
+      ],
+      "clip": [
+        2054.94,
+        2059.94
+      ],
+      "status": "pot",
+      "points": 7,
+      "score_update_time": 2059.52,
+      "score_before": [
+        64,
+        69
+      ],
+      "score_after": [
+        64,
+        76
+      ],
+      "score_delta": [
+        0,
+        7
+      ],
+      "player": 1,
+      "reason": "The black departs on the stroke and the striker gains seven points."
+    },
+    {
+      "review_id": "gap-15",
+      "contact_interval": [
+        2554.88,
+        2555.52
+      ],
+      "clip": [
+        2552.78,
+        2558.42
+      ],
+      "status": "pot",
+      "points": 7,
+      "score_update_time": 2558.0,
+      "score_before": [
+        0,
+        19
+      ],
+      "score_after": [
+        0,
+        26
+      ],
+      "score_delta": [
+        0,
+        7
+      ],
+      "player": 1,
+      "reason": "The black departs on the stroke and the striker gains seven points."
+    },
+    {
+      "review_id": "gap-16",
+      "contact_interval": [
+        2605.6,
+        2606.24
+      ],
+      "clip": [
+        2603.5,
+        2610.42
+      ],
+      "status": "pot",
+      "points": 1,
+      "score_update_time": 2610.0,
+      "score_before": [
+        0,
+        33
+      ],
+      "score_after": [
+        0,
+        34
+      ],
+      "score_delta": [
+        0,
+        1
+      ],
+      "player": 1,
+      "reason": "A red departs on the stroke and the striker gains one point."
+    },
+    {
+      "review_id": "gap-17",
+      "contact_interval": [
+        2620.68,
+        2621.32
+      ],
+      "clip": [
+        2618.58,
+        2627.42
+      ],
+      "status": "pot",
+      "points": 7,
+      "score_update_time": 2627.0,
+      "score_before": [
+        0,
+        34
+      ],
+      "score_after": [
+        0,
+        41
+      ],
+      "score_delta": [
+        0,
+        7
+      ],
+      "player": 1,
+      "reason": "The black departs on the stroke and the striker gains seven points."
+    },
+    {
+      "review_id": "gap-18",
+      "contact_interval": [
+        2667.4,
+        2668.04
+      ],
+      "clip": [
+        2665.3,
+        2670.94
+      ],
+      "status": "pot",
+      "points": 1,
+      "score_update_time": 2670.52,
+      "score_before": [
+        0,
+        48
+      ],
+      "score_after": [
+        0,
+        49
+      ],
+      "score_delta": [
+        0,
+        1
+      ],
+      "player": 1,
+      "reason": "A red departs on the stroke and the striker gains one point."
+    },
+    {
+      "review_id": "gap-19",
+      "contact_interval": [
+        2713.84,
+        2714.48
+      ],
+      "clip": [
+        2711.74,
+        2719.94
+      ],
+      "status": "pot",
+      "points": 1,
+      "score_update_time": 2719.52,
+      "score_before": [
+        0,
+        62
+      ],
+      "score_after": [
+        0,
+        63
+      ],
+      "score_delta": [
+        0,
+        1
+      ],
+      "player": 1,
+      "reason": "A red departs on the stroke and the striker gains one point."
+    },
+    {
+      "review_id": "gap-20",
+      "contact_interval": [
+        2788.96,
+        2789.6
+      ],
+      "clip": [
+        2786.86,
+        2794.42
+      ],
+      "status": "pot",
+      "points": 1,
+      "score_update_time": 2794.0,
+      "score_before": [
+        0,
+        78
+      ],
+      "score_after": [
+        0,
+        79
+      ],
+      "score_delta": [
+        0,
+        1
+      ],
+      "player": 1,
+      "reason": "A red departs on the stroke and the striker gains one point."
+    },
+    {
+      "review_id": "gap-21",
+      "contact_interval": [
+        2829.88,
+        2830.52
+      ],
+      "clip": [
+        2827.78,
+        2833.42
+      ],
+      "status": "pot",
+      "points": 7,
+      "score_update_time": 2833.0,
+      "score_before": [
+        0,
+        86
+      ],
+      "score_after": [
+        0,
+        93
+      ],
+      "score_delta": [
+        0,
+        7
+      ],
+      "player": 1,
+      "reason": "The black departs on the stroke and the striker gains seven points."
+    },
+    {
+      "review_id": "gap-22",
+      "contact_interval": [
+        2840.12,
+        2840.76
+      ],
+      "clip": [
+        2838.02,
+        2844.94
+      ],
+      "status": "pot",
+      "points": 1,
+      "score_update_time": 2844.52,
+      "score_before": [
+        0,
+        93
+      ],
+      "score_after": [
+        0,
+        94
+      ],
+      "score_delta": [
+        0,
+        1
+      ],
+      "player": 1,
+      "reason": "A red departs on the stroke and the striker gains one point."
+    },
+    {
+      "review_id": "gap-23",
+      "contact_interval": [
+        3271.12,
+        3271.76
+      ],
+      "clip": [
+        3269.02,
+        3275.94
+      ],
+      "status": "pot",
+      "points": 6,
+      "score_update_time": 3275.52,
+      "score_before": [
+        14,
+        0
+      ],
+      "score_after": [
+        20,
+        0
+      ],
+      "score_delta": [
+        6,
+        0
+      ],
+      "player": 0,
+      "reason": "The pink departs on the stroke and the striker gains six points."
+    },
+    {
+      "review_id": "gap-24",
+      "contact_interval": [
+        4020.48,
+        4021.12
+      ],
+      "clip": [
+        4018.38,
+        4025.94
+      ],
+      "status": "pot",
+      "points": 5,
+      "score_update_time": 4025.52,
+      "score_before": [
+        58,
+        26
+      ],
+      "score_after": [
+        63,
+        26
+      ],
+      "score_delta": [
+        5,
+        0
+      ],
+      "player": 0,
+      "reason": "The blue departs from the low camera and the striker gains five points."
+    },
+    {
+      "review_id": "gap-25",
+      "contact_interval": [
+        5331.56,
+        5332.2
+      ],
+      "clip": [
+        5329.46,
+        5338.7
+      ],
+      "status": "pot",
+      "points": 1,
+      "score_update_time": 5338.52,
+      "score_before": [
+        6,
+        0
+      ],
+      "score_after": [
+        7,
+        0
+      ],
+      "score_delta": [
+        1,
+        0
+      ],
+      "player": 0,
+      "reason": "A red departs on the stroke and the striker gains one point."
+    },
+    {
+      "review_id": "gap-26",
+      "contact_interval": [
+        5380.12,
+        5380.76
+      ],
+      "clip": [
+        5378.02,
+        5384.94
+      ],
+      "status": "pot",
+      "points": 7,
+      "score_update_time": 5384.52,
+      "score_before": [
+        13,
+        0
+      ],
+      "score_after": [
+        20,
+        0
+      ],
+      "score_delta": [
+        7,
+        0
+      ],
+      "player": 0,
+      "reason": "The black departs on the stroke and the striker gains seven points."
+    },
+    {
+      "review_id": "gap-27",
+      "contact_interval": [
+        5396.24,
+        5396.88
+      ],
+      "clip": [
+        5394.14,
+        5400.42
+      ],
+      "status": "pot",
+      "points": 1,
+      "score_update_time": 5400.0,
+      "score_before": [
+        20,
+        0
+      ],
+      "score_after": [
+        21,
+        0
+      ],
+      "score_delta": [
+        1,
+        0
+      ],
+      "player": 0,
+      "reason": "A red departs on the stroke and the striker gains one point."
+    },
+    {
+      "review_id": "gap-28",
+      "contact_interval": [
+        5408.76,
+        5409.4
+      ],
+      "clip": [
+        5406.66,
+        5412.94
+      ],
+      "status": "pot",
+      "points": 7,
+      "score_update_time": 5412.52,
+      "score_before": [
+        21,
+        0
+      ],
+      "score_after": [
+        28,
+        0
+      ],
+      "score_delta": [
+        7,
+        0
+      ],
+      "player": 0,
+      "reason": "The black departs on the stroke and the striker gains seven points."
+    },
+    {
+      "review_id": "gap-29",
+      "contact_interval": [
+        5432.76,
+        5433.4
+      ],
+      "clip": [
+        5430.66,
+        5436.94
+      ],
+      "status": "pot",
+      "points": 1,
+      "score_update_time": 5436.52,
+      "score_before": [
+        28,
+        0
+      ],
+      "score_after": [
+        29,
+        0
+      ],
+      "score_delta": [
+        1,
+        0
+      ],
+      "player": 0,
+      "reason": "A red departs on the stroke and the striker gains one point."
+    },
+    {
+      "review_id": "gap-30",
+      "contact_interval": [
+        5711.12,
+        5711.76
+      ],
+      "clip": [
+        5709.02,
+        5715.94
+      ],
+      "status": "pot",
+      "points": 1,
+      "score_update_time": 5715.52,
+      "score_before": [
+        55,
+        0
+      ],
+      "score_after": [
+        56,
+        0
+      ],
+      "score_delta": [
+        1,
+        0
+      ],
+      "player": 0,
+      "reason": "A red departs on the stroke and the striker gains one point."
+    },
+    {
+      "review_id": "gap-31",
+      "contact_interval": [
+        5747.12,
+        5747.76
+      ],
+      "clip": [
+        5745.02,
+        5751.94
+      ],
+      "status": "pot",
+      "points": 7,
+      "score_update_time": 5751.52,
+      "score_before": [
+        62,
+        0
+      ],
+      "score_after": [
+        69,
+        0
+      ],
+      "score_delta": [
+        7,
+        0
+      ],
+      "player": 0,
+      "reason": "The black departs on the stroke and the striker gains seven points."
+    },
+    {
+      "review_id": "gap-32",
+      "contact_interval": [
+        5757.6,
+        5758.24
+      ],
+      "clip": [
+        5755.5,
+        5762.42
+      ],
+      "status": "pot",
+      "points": 1,
+      "score_update_time": 5762.0,
+      "score_before": [
+        69,
+        0
+      ],
+      "score_after": [
+        70,
+        0
+      ],
+      "score_delta": [
+        1,
+        0
+      ],
+      "player": 0,
+      "reason": "A red departs on the stroke and the striker gains one point."
+    },
+    {
+      "review_id": "gap-33",
+      "contact_interval": [
+        5781.76,
+        5782.4
+      ],
+      "clip": [
+        5779.66,
+        5785.94
+      ],
+      "status": "pot",
+      "points": 1,
+      "score_update_time": 5785.52,
+      "score_before": [
+        75,
+        0
+      ],
+      "score_after": [
+        76,
+        0
+      ],
+      "score_delta": [
+        1,
+        0
+      ],
+      "player": 0,
+      "reason": "A red departs on the stroke and the striker gains one point."
+    },
+    {
+      "review_id": "gap-34",
+      "contact_interval": [
+        5836.48,
+        5837.12
+      ],
+      "clip": [
+        5834.38,
+        5841.94
+      ],
+      "status": "pot",
+      "points": 1,
+      "score_update_time": 5841.52,
+      "score_before": [
+        99,
+        0
+      ],
+      "score_after": [
+        100,
+        0
+      ],
+      "score_delta": [
+        1,
+        0
+      ],
+      "player": 0,
+      "reason": "A red departs on the stroke and the striker gains one point."
+    },
+    {
+      "review_id": "gap-35",
+      "contact_interval": [
+        6428.96,
+        6429.6
+      ],
+      "clip": [
+        6426.86,
+        6434.42
+      ],
+      "status": "pot",
+      "points": 7,
+      "score_update_time": 6434.0,
+      "score_before": [
+        0,
+        16
+      ],
+      "score_after": [
+        0,
+        23
+      ],
+      "score_delta": [
+        0,
+        7
+      ],
+      "player": 1,
+      "reason": "The black departs on the stroke and the striker gains seven points."
+    },
+    {
+      "review_id": "gap-36",
+      "contact_interval": [
+        6491.24,
+        6491.88
+      ],
+      "clip": [
+        6489.14,
+        6495.42
+      ],
+      "status": "pot",
+      "points": 1,
+      "score_update_time": 6495.0,
+      "score_before": [
+        0,
+        31
+      ],
+      "score_after": [
+        0,
+        32
+      ],
+      "score_delta": [
+        0,
+        1
+      ],
+      "player": 1,
+      "reason": "A red departs on the stroke and the striker gains one point."
+    },
+    {
+      "review_id": "gap-37",
+      "contact_interval": [
+        6512.48,
+        6513.12
+      ],
+      "clip": [
+        6510.38,
+        6517.94
+      ],
+      "status": "pot",
+      "points": 7,
+      "score_update_time": 6517.52,
+      "score_before": [
+        0,
+        32
+      ],
+      "score_after": [
+        0,
+        39
+      ],
+      "score_delta": [
+        0,
+        7
+      ],
+      "player": 1,
+      "reason": "The black departs on the stroke and the striker gains seven points."
+    },
+    {
+      "review_id": "gap-38",
+      "contact_interval": [
+        6525.96,
+        6526.6
+      ],
+      "clip": [
+        6523.86,
+        6531.42
+      ],
+      "status": "pot",
+      "points": 1,
+      "score_update_time": 6531.0,
+      "score_before": [
+        0,
+        39
+      ],
+      "score_after": [
+        0,
+        40
+      ],
+      "score_delta": [
+        0,
+        1
+      ],
+      "player": 1,
+      "reason": "A red departs on the stroke and the striker gains one point."
+    },
+    {
+      "review_id": "gap-39",
+      "contact_interval": [
+        6805.12,
+        6805.76
+      ],
+      "clip": [
+        6803.02,
+        6809.94
+      ],
+      "status": "pot",
+      "points": 1,
+      "score_update_time": 6809.52,
+      "score_before": [
+        27,
+        46
+      ],
+      "score_after": [
+        28,
+        46
+      ],
+      "score_delta": [
+        1,
+        0
+      ],
+      "player": 0,
+      "reason": "A red departs on the stroke and the striker gains one point."
+    },
+    {
+      "review_id": "gap-40",
+      "contact_interval": [
+        7006.6,
+        7007.24
+      ],
+      "clip": [
+        7004.5,
+        7011.42
+      ],
+      "status": "pot",
+      "points": 7,
+      "score_update_time": 7011.0,
+      "score_before": [
+        70,
+        46
+      ],
+      "score_after": [
+        77,
+        46
+      ],
+      "score_delta": [
+        7,
+        0
+      ],
+      "player": 0,
+      "reason": "The black departs on the stroke and the striker gains seven points."
+    },
+    {
+      "review_id": "gap-41",
+      "contact_interval": [
+        7242.12,
+        7242.76
+      ],
+      "clip": [
+        7240.02,
+        7246.94
+      ],
+      "status": "pot",
+      "points": 1,
+      "score_update_time": 7246.52,
+      "score_before": [
+        0,
+        16
+      ],
+      "score_after": [
+        0,
+        17
+      ],
+      "score_delta": [
+        0,
+        1
+      ],
+      "player": 1,
+      "reason": "A red departs on the stroke and the striker gains one point."
+    },
+    {
+      "review_id": "gap-42",
+      "contact_interval": [
+        7340.48,
+        7341.12
+      ],
+      "clip": [
+        7338.38,
+        7345.94
+      ],
+      "status": "pot",
+      "points": 1,
+      "score_update_time": 7345.52,
+      "score_before": [
+        0,
+        32
+      ],
+      "score_after": [
+        0,
+        33
+      ],
+      "score_delta": [
+        0,
+        1
+      ],
+      "player": 1,
+      "reason": "A red departs on the stroke and the striker gains one point."
+    },
+    {
+      "review_id": "gap-43",
+      "contact_interval": [
+        7634.76,
+        7635.4
+      ],
+      "clip": [
+        7632.66,
+        7638.94
+      ],
+      "status": "pot",
+      "points": 1,
+      "score_update_time": 7638.52,
+      "score_before": [
+        0,
+        75
+      ],
+      "score_after": [
+        0,
+        76
+      ],
+      "score_delta": [
+        0,
+        1
+      ],
+      "player": 1,
+      "reason": "A red departs on the stroke and the striker gains one point."
+    },
+    {
+      "review_id": "gap-44",
+      "contact_interval": [
+        7890.12,
+        7890.76
+      ],
+      "clip": [
+        7888.02,
+        7897.26
+      ],
+      "status": "pot",
+      "points": 6,
+      "score_update_time": 7899.0,
+      "score_before": [
+        0,
+        1
+      ],
+      "score_after": [
+        0,
+        7
+      ],
+      "score_delta": [
+        0,
+        6
+      ],
+      "player": 1,
+      "reason": "The pink departs on the stroke and the striker gains six points."
+    },
+    {
+      "review_id": "gap-45",
+      "contact_interval": [
+        8745.96,
+        8746.6
+      ],
+      "clip": [
+        8743.86,
+        8751.42
+      ],
+      "status": "pot",
+      "points": 1,
+      "score_update_time": 8751.0,
+      "score_before": [
+        1,
+        26
+      ],
+      "score_after": [
+        2,
+        26
+      ],
+      "score_delta": [
+        1,
+        0
+      ],
+      "player": 0,
+      "reason": "A red departs on the stroke and the striker gains one point."
+    },
+    {
+      "review_id": "gap-46",
+      "contact_interval": [
+        9678.96,
+        9679.6
+      ],
+      "clip": [
+        9676.86,
+        9684.42
+      ],
+      "status": "pot",
+      "points": 7,
+      "score_update_time": 9684.0,
+      "score_before": [
+        1,
+        0
+      ],
+      "score_after": [
+        8,
+        0
+      ],
+      "score_delta": [
+        7,
+        0
+      ],
+      "player": 0,
+      "reason": "The black departs on the stroke and the striker gains seven points."
+    },
+    {
+      "review_id": "gap-47",
+      "contact_interval": [
+        9692.88,
+        9693.52
+      ],
+      "clip": [
+        9690.78,
+        9696.42
+      ],
+      "status": "pot",
+      "points": 1,
+      "score_update_time": 9696.0,
+      "score_before": [
+        8,
+        0
+      ],
+      "score_after": [
+        9,
+        0
+      ],
+      "score_delta": [
+        1,
+        0
+      ],
+      "player": 0,
+      "reason": "A red departs on the stroke and the striker gains one point."
+    },
+    {
+      "review_id": "gap-48",
+      "contact_interval": [
+        9703.52,
+        9704.16
+      ],
+      "clip": [
+        9701.42,
+        9706.42
+      ],
+      "status": "pot",
+      "points": 7,
+      "score_update_time": 9706.0,
+      "score_before": [
+        9,
+        0
+      ],
+      "score_after": [
+        16,
+        0
+      ],
+      "score_delta": [
+        7,
+        0
+      ],
+      "player": 0,
+      "reason": "The black departs on the stroke and the striker gains seven points."
+    },
+    {
+      "review_id": "gap-49",
+      "contact_interval": [
+        9716.88,
+        9717.52
+      ],
+      "clip": [
+        9714.78,
+        9720.42
+      ],
+      "status": "pot",
+      "points": 1,
+      "score_update_time": 9720.0,
+      "score_before": [
+        16,
+        0
+      ],
+      "score_after": [
+        17,
+        0
+      ],
+      "score_delta": [
+        1,
+        0
+      ],
+      "player": 0,
+      "reason": "A red departs on the stroke and the striker gains one point."
+    },
+    {
+      "review_id": "gap-50",
+      "contact_interval": [
+        9840.32,
+        9840.96
+      ],
+      "clip": [
+        9838.22,
+        9846.42
+      ],
+      "status": "pot",
+      "points": 1,
+      "score_update_time": 9846.0,
+      "score_before": [
+        38,
+        0
+      ],
+      "score_after": [
+        39,
+        0
+      ],
+      "score_delta": [
+        1,
+        0
+      ],
+      "player": 0,
+      "reason": "A red departs on the stroke and the striker gains one point."
+    },
+    {
+      "review_id": "gap-51",
+      "contact_interval": [
+        9878.4,
+        9879.04
+      ],
+      "clip": [
+        9876.3,
+        9881.94
+      ],
+      "status": "pot",
+      "points": 1,
+      "score_update_time": 9881.52,
+      "score_before": [
+        42,
+        0
+      ],
+      "score_after": [
+        43,
+        0
+      ],
+      "score_delta": [
+        1,
+        0
+      ],
+      "player": 0,
+      "reason": "A red departs on the stroke and the striker gains one point."
+    },
+    {
+      "review_id": "gap-52",
+      "contact_interval": [
+        9982.12,
+        9982.76
+      ],
+      "clip": [
+        9980.02,
+        9986.94
+      ],
+      "status": "pot",
+      "points": 1,
+      "score_update_time": 9986.52,
+      "score_before": [
+        72,
+        0
+      ],
+      "score_after": [
+        73,
+        0
+      ],
+      "score_delta": [
+        1,
+        0
+      ],
+      "player": 0,
+      "reason": "A red departs on the stroke and the striker gains one point."
+    }
+  ],
+  "updates": [
+    {
+      "shot_id": 204,
+      "strike": 6997.280000000001,
+      "clip": [
+        6995.280000000001,
+        7003.88
+      ],
+      "status": "pot",
+      "reason": "The preceding colour is complete before the next black. Shorten its tail so the new stroke appears once."
+    }
+  ],
+  "parent_analysis_sha256": "b58558c27bd525d6058ef428f0af43a3c2787c74f53454f85cda3e0c8e977b7a",
+  "source_sha256": "6e12870cff837b72ddd4f03bbcf85cbe9572da579486b749e456533488e82088"
+}

@@ -107,24 +107,27 @@ def _same_view(first, second):
             and first.view_type == second.view_type)
 
 
-def recover_near_cut_launches(features, seen=()):
+def recover_near_cut_launches(features, seen=(), *, score_closeup=False):
     """Measure a short white-ball launch in one camera near a tracker reset.
 
     A dissolve can leave only one or two quiet images in the new view. A
     single quiet image needs independent rest in the outgoing view. All
     displacement is measured within the new view, including reacquisition
     after a few motion-blurred images. A cut or cue movement alone is not proof.
+    In an independently confirmed score gap, a settled close-up can supply the
+    same proof away from a cut when four quiet observations establish rest.
     """
     rows = [frame for frame in features if frame.observation_fps >= 20]
     cuts = [frame.t for frame in rows if frame.scene_cut_score >= .38]
-    if not cuts:
+    if not cuts and not score_closeup:
         return []
     seen = sorted(seen)
     times = [frame.t for frame in rows]
     recovered = []
     for i, anchor in enumerate(rows):
         edge = bisect_left(cuts, anchor.t - .65)
-        if edge == len(cuts) or cuts[edge] > anchor.t + .22:
+        near_cut = edge < len(cuts) and cuts[edge] <= anchor.t + .22
+        if not near_cut and not (score_closeup and anchor.view_type == CameraViewType.BALL_CLOSEUP):
             continue
         near = bisect_left(seen, anchor.t - 1.0)
         if near < len(seen) and seen[near] <= anchor.t + 1.0:
@@ -143,6 +146,8 @@ def recover_near_cut_launches(features, seen=()):
 
         pre = rows[bisect_left(times, anchor.t - .34):i]
         rest = _quiet_cut_history(pre, anchor, origin, diameter)
+        if not near_cut and (reset or len(rest) < 4):
+            continue
         outgoing = []
         if reset or not rest:
             outgoing = _outgoing_cut_rest(pre, anchor)
@@ -190,7 +195,7 @@ def recover_near_cut_launches(features, seen=()):
             timestamp=timestamp, confidence=.79, camera_view=anchor.view_type,
             uncertainty_start=lower, uncertainty_end=first.t,
             evidence={
-                'native_cut_launch': 1.,
+                'native_cut_launch' if near_cut else 'native_score_closeup_launch': 1.,
                 'cue_ball_motion_confirmed': 1.,
                 'contact_time_upper_bound': 1.,
                 'refined_ball_motion_start': first.t,
