@@ -45,11 +45,12 @@ def scoring_gap_proposals(readings: list[ScoreReading], shots: list[ShotRecord],
             strike = times[index]
             prior = ordered_readings[bisect_left(reading_times, strike-2):
                                      bisect_left(reading_times, strike-.05)]
-            turns = [r.active_player for r in prior if r.active_player is not None
-                     and (r.left, r.right, r.layout) == (before.left, before.right, before.layout)]
+            turns = [r for r in prior if r.active_player is not None
+                     and (r.left, r.right) == (before.left, before.right)]
             # A one-to-three-point increase cannot be the opponent's foul
             # award. A later stroke may be hidden by a replay or cutaway.
-            wrong_turn = len(turns) >= 2 and turns[-2:] == [delta.index(0)] * 2
+            wrong_turn = (len(turns) >= 2 and turns[-2].layout == turns[-1].layout
+                          and turns[-2].active_player == turns[-1].active_player == delta.index(0))
         # The scoreboard may be absent during a close-up or wait for a foul
         # decision. Associate that delayed update once with the latest observed
         # stroke, without widening the visual search or reusing an earlier pot.
