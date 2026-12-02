@@ -32,4 +32,15 @@ turn evidence establishes that the earlier stroke belonged to the other player.
 Larger updates can still represent foul awards.
 
 The [source review manifest](../benchmarks/murphy_unnooh_source_review_20261202.json)
-binds the 52 reviewed contact intervals to the exact source and prior analysis.
+binds the 65 reviewed contact intervals to the exact source and prior analysis.
+
+## Export verification
+
+Both MP4s decoded end to end. Every exported clip was checked against the
+same source interval, and both downloads returned a valid MP4 header on
+the local server.
+
+| Version | Clips | Duration | Lowest frame luma correlation |
+| --- | ---: | ---: | ---: |
+| All shots | 351 | 37:14.88 | 0.999767 |
+| Pots + fouls | 293 | 29:16.08 | 0.999720 |
