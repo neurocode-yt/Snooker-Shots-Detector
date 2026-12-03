@@ -1,14 +1,15 @@
-"""Saved-shot Shorts endpoints, independent of detection and combined exports."""
+"""Saved-shot Shorts setup, best-shot detection, and export endpoints."""
 
 from __future__ import annotations
 
 import asyncio
 from pathlib import Path
 
-from fastapi import HTTPException, Request
+from fastapi import HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
 from snooker_ai.utils.models import BaseModel
 
+from snooker_ai.best_shots.service import BestShotsBusy, best_shots_for_job
 from snooker_ai.rendering.shorts import PRESETS, ShortsSettings, preview_png, selection_key
 
 
@@ -95,6 +96,15 @@ def install_shorts_routes(app, manager, edit_review, open_folder):
         return public_batch(
             await call(lambda: edit_review(job_id, lambda: manager.submit(job_id, body)))
         )
+
+    @app.get("/api/jobs/{job_id}/shorts/best-shots")
+    async def best_shots(response: Response, job_id: str, limit: int = Query(5, ge=1, le=20)):
+        try:
+            result = await call(lambda: best_shots_for_job(manager.store, job_id, limit))
+            response.headers["Cache-Control"] = "no-store"
+            return result
+        except BestShotsBusy as exc:
+            raise HTTPException(409, str(exc)) from exc
 
     @app.get("/api/jobs/{job_id}/shorts/{batch_id}")
     async def status(job_id: str, batch_id: str):

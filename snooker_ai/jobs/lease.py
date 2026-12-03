@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+BEST_SHOTS_LOCK = ".best-shots.lock"
+
 
 class JobLease:
     def __init__(self, job_dir: Path, name: str = ".processing.lock"):

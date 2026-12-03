@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from apps.api.main import create_app
-from snooker_ai.jobs.lease import JobLease
+from snooker_ai.jobs.lease import BEST_SHOTS_LOCK, JobLease
 from snooker_ai.jobs.projects import ProjectConflict, ProjectLibrary, families
 from snooker_ai.jobs.store import JobStore
 from snooker_ai.rendering.capcut import CapCutInstallation, create_capcut_project
@@ -257,7 +257,7 @@ def test_path_escape_and_unverified_capcut_ownership_block_delete(library):
         library.plan(["../outside"])
 
 
-def test_deletion_markers_block_processing_queue_and_shorts_leases(library):
+def test_deletion_markers_block_job_work_leases(library):
     jid, _ = job(library)
     directory = library.store.job_dir(jid)
     marker = library.store.root / ".deleting" / jid
@@ -266,10 +266,13 @@ def test_deletion_markers_block_processing_queue_and_shorts_leases(library):
     assert not JobLease(directory).acquire()
     assert not JobLease(directory, ".queue.lock").acquire()
     assert not JobLease(directory / "shorts", ".shorts.lock").acquire()
+    assert not JobLease(directory, BEST_SHOTS_LOCK).acquire()
     marker.unlink()
     lease = JobLease(directory)
     assert lease.acquire()
     lease.release()
+    with JobLease(directory, BEST_SHOTS_LOCK):
+        assert library.plan([jid])["issues"]
 
 
 def test_interrupted_staging_restores_project_and_clears_stale_marker(library):

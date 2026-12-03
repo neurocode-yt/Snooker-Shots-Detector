@@ -6,7 +6,7 @@ from contextlib import ExitStack
 
 from fastapi import HTTPException, Request
 
-from snooker_ai.jobs.lease import JobLease
+from snooker_ai.jobs.lease import BEST_SHOTS_LOCK, JobLease
 from snooker_ai.jobs.projects import ProjectConflict, ProjectLibrary
 from snooker_ai.rendering.capcut import capcut_index_lease
 from pathlib import Path
@@ -96,13 +96,14 @@ def install_project_routes(app, store, locks):
                     for parent, name in [
                         (directory, ".queue.lock"),
                         (directory, ".processing.lock"),
+                        (directory, BEST_SHOTS_LOCK),
                         (directory, ".capcut.lock"),
                         (directory / "shorts", ".shorts.lock"),
                     ]:
                         lease = JobLease(parent, name)
                         if not lease.acquire():
                             raise ProjectConflict(
-                                "Pause active processing and Shorts before deleting."
+                                "Wait for active processing or Shorts work before deleting."
                             )
                         leases.append(lease)
                         stack.callback(lease.release)

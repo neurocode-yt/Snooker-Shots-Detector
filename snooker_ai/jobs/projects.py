@@ -13,7 +13,7 @@ import uuid
 from contextlib import ExitStack
 from pathlib import Path
 
-from snooker_ai.jobs.lease import JobLease
+from snooker_ai.jobs.lease import BEST_SHOTS_LOCK, JobLease
 from snooker_ai.utils.persistence import atomic_text
 
 
@@ -264,9 +264,9 @@ class ProjectLibrary:
         for directory in directories:
             if any(
                 JobLease.is_running(directory, n)
-                for n in (".processing.lock", ".queue.lock", ".capcut.lock")
+                for n in (".processing.lock", ".queue.lock", ".capcut.lock", BEST_SHOTS_LOCK)
             ) or JobLease.is_running(directory / "shorts", ".shorts.lock"):
-                issues.append("Pause active processing and Shorts, then check deletion again.")
+                issues.append("Wait for active processing or Shorts work, then check deletion again.")
                 break
         titles = []
         for key, group in groups.items():
