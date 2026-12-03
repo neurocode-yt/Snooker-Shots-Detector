@@ -4,6 +4,12 @@
 .shorts-header h2 { font-size: 1.8rem; margin: .25rem 0 .55rem; }
 .shorts-header p { margin: 0; }
 .shorts-close { flex-shrink: 0; padding: .5rem .75rem; }
+.shorts-best { border-bottom: 1px solid var(--border); padding-bottom: 1rem; margin-bottom: 1.2rem; }
+#shorts-best-status { font-size: .82rem; line-height: 1.5; margin: .55rem 0 0; }
+#shorts-best-status:empty { display: none; }
+#shorts-best-list { padding-left: 1.5rem; margin: .6rem 0 0; }
+#shorts-best-list li { padding: .4rem 0; font-size: .85rem; line-height: 1.4; }
+#shorts-best-list p { margin: .15rem 0 0; overflow-wrap: anywhere; }
 .shorts-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 320px); gap: 2rem; }
 .shorts-dialog fieldset { padding: 0; margin: 0; border: 0; min-width: 0; }
 .shorts-dialog label { display: block; font-size: .82rem; margin-bottom: 1rem; }

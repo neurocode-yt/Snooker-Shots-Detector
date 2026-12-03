@@ -224,6 +224,13 @@ Every click checks again; an earlier browser status check cannot block opening.
 If opening fails, the action shows the actual reason and remains available to retry.
 Preparing the project reuses the saved compact timeline when available.
 
+In **Make Shorts**, click **Find best shots** to scan a processed match and see
+up to five suggestions with their source times and reasons. The scan uses
+visible ball paths, scoring context where available, and the clarity of the
+stroke. It can surface a safety that automatic pots-only selection skipped.
+Results are saved for that timeline and source, so repeat requests can reuse
+them.
+
 Click **Make Shorts** on an analyzed video or in the shot editor to create one
 1080×1920 MP4 per included live shot. Enter the player or match names, choose an
 editor-style layout preset, and check the shot preview. **Canvas & video** and

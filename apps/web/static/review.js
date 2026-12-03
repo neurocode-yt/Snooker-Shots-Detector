@@ -335,7 +335,7 @@ function syncJobState() {
   document.getElementById("points-highlights-btn").disabled = busy || !UI.actions(meta, pointsCapabilityAvailable).points;
   document.getElementById("add-at-playhead").disabled = busy || !loadedTimelineMeta;
   openCapCutBtn.disabled = busy || !hasSelection;
-  makeShortsBtn.disabled = busy || !hasSelection || !UI.finished(meta);
+  makeShortsBtn.disabled = busy || !shots.length || !UI.finished(meta);
   updatePreviewControls();
   document.querySelectorAll(".shot-include").forEach((checkbox) => { checkbox.disabled = busy; });
   document.querySelectorAll(".boundary-edit input, .shot-tools button, .transport button").forEach((control) => { control.disabled = busy || !currentShot(); });

@@ -24,6 +24,7 @@
   if (!root.document) return;
   const escape = (value) => root.snookerUI.escape(value);
   let dialog, jobId, setup, batch, selectedBatchId, pollTimer, previewTimer, previewController, previewUrl, session = 0, opener, submitting = false;
+  let detectionController;
   const $ = (selector) => dialog.querySelector(selector);
   const field = (name) => $(`[name="${name}"]`);
   const base = () => `/api/jobs/${encodeURIComponent(jobId)}/shorts`;
@@ -40,6 +41,11 @@
     dialog.setAttribute('aria-labelledby', 'shorts-heading');
     dialog.innerHTML = `<header class="shorts-header"><div><p class="eyebrow">ONE SHOT. ONE SHORT.</p><h2 id="shorts-heading">Make Shorts</h2><p class="muted" id="shorts-summary">Loading saved shots…</p></div><button type="button" class="shorts-close" aria-label="Close Make Shorts">✕</button></header>
       <div class="shorts-error notice hidden" role="alert"></div>
+      <section class="shorts-best" aria-label="Best shots">
+        <button type="button" id="shorts-find-best" aria-controls="shorts-best-list">Find best shots</button>
+        <p id="shorts-best-status" class="muted" role="status"></p>
+        <ol id="shorts-best-list" hidden></ol>
+      </section>
       <div class="shorts-grid"><form id="shorts-form"><fieldset id="shorts-settings" disabled>
       <label>Player or match names<input name="player_names" type="text" placeholder="Judd Trump vs Ronnie O’Sullivan" maxlength="160" required autocomplete="off" /></label>
       <p class="muted shorts-help">Used in the video title and filename. Original match audio is kept.</p>
@@ -57,10 +63,12 @@
     dialog.addEventListener('close', () => {
       session++;
       clearTimeout(pollTimer); clearTimeout(previewTimer); previewController?.abort();
+      detectionController?.abort();
       if (previewUrl) { URL.revokeObjectURL(previewUrl); previewUrl = null; }
       $('#shorts-preview-image').hidden = true;
       opener?.focus();
     });
+    $('#shorts-find-best').addEventListener('click', findBestShots);
     field('preset').addEventListener('change', () => {
       const preset = setup.presets[field('preset').value];
       for (const name of [...numberFields, ...colorFields]) field(name).value = preset[name];
@@ -86,6 +94,35 @@
   function showError(message = '') {
     $('.shorts-error').textContent = message;
     $('.shorts-error').classList.toggle('hidden', !message);
+  }
+  async function findBestShots() {
+    const token = session;
+    const button = $('#shorts-find-best');
+    const status = $('#shorts-best-status');
+    const list = $('#shorts-best-list');
+    const controller = new AbortController();
+    detectionController = controller;
+    button.disabled = true;
+    list.hidden = true;
+    status.textContent = 'Analyzing shots from the source video…';
+    try {
+      const result = await json(`${base()}/best-shots?limit=5`, {signal:controller.signal});
+      if (token !== session) return;
+      list.innerHTML = result.shots.map((shot) => {
+        const number = escape(shot.shot_id);
+        const time = root.snookerUI.time(shot.cue_strike);
+        const reasons = shot.reasons.map(escape).join(' · ');
+        return `<li><strong>Shot ${number}</strong> <span class="muted">· ${time}</span><p>${reasons}</p></li>`;
+      }).join('');
+      list.hidden = !result.shots.length;
+      status.textContent = result.shots.length
+        ? `${result.analyzed_shots} shots checked`
+        : 'No shots met the highlight threshold.';
+    } catch (error) {
+      if (error.name !== 'AbortError' && token === session) status.textContent = error.message;
+    } finally {
+      if (token === session) button.disabled = false;
+    }
   }
   function values() {
     const values = {}, overrides = {};
@@ -172,6 +209,9 @@
     if (dialog.open) return;
     const token = ++session;
     jobId = id; opener = button; setup = null; batch = null; submitting = false; selectedBatchId = batchId;
+    $('#shorts-find-best').disabled = false;
+    $('#shorts-best-status').textContent = '';
+    $('#shorts-best-list').hidden = true;
     $('#shorts-settings').disabled = true;
     $('#shorts-summary').textContent = 'Loading saved shots…';
     $('.shorts-results').classList.add('hidden');

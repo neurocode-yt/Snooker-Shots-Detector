@@ -91,11 +91,14 @@ test('detected shots and finished video exports have distinct status and actions
   assert.match(view.run({...detected,pot_selection_summary:{included:3},shots_detected:undefined},'Pots only',{}),/3 shots selected/);
 });
 
-test('unfinished and empty selections never offer CapCut or Shorts as ready actions',()=>{
+test('detection can use saved strokes when there is no render selection',()=>{
   const empty=job('empty','pots_only',{pot_selection_summary:{included:0},download_url:undefined});
   const html=view.run(empty,'Pots only',{});
   assert.match(html,/No shots selected/);
   assert.match(html,/btn-capcut secondary" data-job-id="empty" disabled/);
+  assert.match(html,/btn-shorts secondary" data-job-id="empty" >Make Shorts/);
+  const noStrokes=view.run({...empty,shots_detected:0},'Pots only',{});
+  assert.match(noStrokes,/btn-shorts secondary" data-job-id="empty" disabled/);
   assert.doesNotMatch(html,/btn-export-version/);
   const active=view.run(job('busy','all',{status:'analyzing',running:true,has_saved_detection:false,shots_detected:0,download_url:undefined}),'All shots',{});
   assert.match(active,/Detection in progress/);
