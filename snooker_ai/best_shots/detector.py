@@ -12,7 +12,7 @@ from snooker_ai.best_shots.shortlist import score_pair, shorts_exclusion
 from snooker_ai.best_shots.vision import ShotVisual, observe_shots
 from snooker_ai.types import AnalysisResult, PotStatus, ShotRecord
 
-MODEL_VERSION = 2
+MODEL_VERSION = 3
 MIN_SCORE = 56
 DUPLICATE_SECONDS = 0.6
 
@@ -106,7 +106,7 @@ def _short_candidate(shot: ShotRecord, visual: ShotVisual, next_strike: float) -
     else:
         context_reasons = []
         setup = (shot.evidence.get("frame_context") or {}).get("first") is True
-        if setup or shot.pot_status in {PotStatus.POT, PotStatus.FOUL}:
+        if setup or shot.pot_status in {PotStatus.POT, PotStatus.FOUL, PotStatus.POINTS}:
             return None
         if not (visual.safety or visual.escape):
             return None
@@ -141,6 +141,27 @@ def _short_candidate(shot: ShotRecord, visual: ShotVisual, next_strike: float) -
     }
 
 
+def spread_nearby_defensive_shots(candidates: list[dict]) -> list[dict]:
+    """Break close scores in favour of different passages of play."""
+    remaining = list(candidates)
+    ranked = []
+    defensive_times = []
+
+    def rank_value(row: dict) -> float:
+        if row["category"] == "pot":
+            return row["score"]
+        nearby = sum(abs(row["cue_strike"] - time) <= 240 for time in defensive_times)
+        return row["score"] - 5 * min(2, nearby)
+
+    while remaining:
+        best = max(remaining, key=rank_value)
+        remaining.remove(best)
+        ranked.append(best)
+        if best["category"] != "pot":
+            defensive_times.append(best["cue_strike"])
+    return ranked
+
+
 def rank_shots(
     shots: list[ShotRecord], visuals: dict[int, ShotVisual], *, duration: float
 ) -> list[dict]:
@@ -170,7 +191,7 @@ def rank_shots(
             abs(row["cue_strike"] - other["cue_strike"]) > DUPLICATE_SECONDS for other in unique
         ):
             unique.append(row)
-    return unique
+    return spread_nearby_defensive_shots(unique)
 
 
 def detect_best_shots(result: AnalysisResult, source: str | Path | None = None) -> dict:

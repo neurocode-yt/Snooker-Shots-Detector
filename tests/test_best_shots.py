@@ -1,4 +1,4 @@
-from snooker_ai.best_shots.detector import rank_shots
+from snooker_ai.best_shots.detector import rank_shots, spread_nearby_defensive_shots
 from snooker_ai.best_shots.vision import ShotVisual
 from snooker_ai.types import ShotRecord
 
@@ -83,3 +83,22 @@ def test_visual_disappearance_does_not_override_a_reviewed_no_pot():
         1: ShotVisual(contact=True, quality=0.96, pocketed=True, approach=0.85),
     }
     assert not rank_shots([miss], observations, duration=30)
+
+
+def test_unattributed_score_change_cannot_be_labeled_as_a_safety():
+    ambiguous = stroke(1, 10, "points")
+    observations = {
+        1: ShotVisual(contact=True, quality=0.96, safety=True, cue_travel=1.3),
+    }
+    assert not rank_shots([ambiguous], observations, duration=30)
+
+
+def test_nearby_similar_defense_yields_to_competitive_pot():
+    strongest_defense = {"category": "escape", "cue_strike": 5101, "score": 76}
+    nearby_safety = {"category": "safety", "cue_strike": 5005, "score": 70}
+    pot = {"category": "pot", "cue_strike": 2941, "score": 69}
+    assert spread_nearby_defensive_shots([strongest_defense, nearby_safety, pot]) == [
+        strongest_defense,
+        pot,
+        nearby_safety,
+    ]
