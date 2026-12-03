@@ -1,0 +1,40 @@
+{
+  "job_id": "20261202-201640-f72dd713",
+  "match": "Thepchaiya Un-Nooh vs Fergal Quinn",
+  "shots": [
+    {
+      "shot_id": 65,
+      "cue_strike": 2941.44,
+      "player": "Thepchaiya Un-Nooh",
+      "reason": "Final black turns 56-59 into a 63-59 frame win.",
+      "clip_end": 2945.12
+    },
+    {
+      "shot_id": 120,
+      "cue_strike": 5060.04,
+      "player": "Thepchaiya Un-Nooh",
+      "reason": "Sends the yellow down-table and hides the white behind the brown.",
+      "clip_end": 5071.3
+    },
+    {
+      "shot_id": 154,
+      "cue_strike": 7296.54,
+      "player": "Thepchaiya Un-Nooh",
+      "reason": "Cuts a long red into the far-left corner and brings the white back up-table."
+    },
+    {
+      "shot_id": 40,
+      "cue_strike": 1765.32,
+      "player": "Thepchaiya Un-Nooh",
+      "reason": "Long brown into the near-left corner closes the gap to 48-49.",
+      "clip_end": 1772.0
+    },
+    {
+      "shot_id": 38,
+      "cue_strike": 1691.5,
+      "player": "Fergal Quinn",
+      "reason": "Thin green into the left middle, with the white circling the table for position.",
+      "clip_end": 1702.1
+    }
+  ]
+}
