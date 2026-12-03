@@ -2742,6 +2742,7 @@ class Analyzer:
         slim = {
             "job_id": result.job_id,
             "source_path": result.source_path,
+            "proxy_path": result.proxy_path,
             "mode": result.mode.value,
             "selection": result.selection.value,
             "pot_selection_summary": result.pot_selection_summary,
