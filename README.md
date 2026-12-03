@@ -233,10 +233,18 @@ them.
 
 Click **Make Shorts** on an analyzed video or in the shot editor to create one
 1080×1920 MP4 per included live shot. Enter the player or match names, choose an
-editor-style layout preset, and check the shot preview. **Canvas & video** and
-**Text size & position** adjust colors, zoom, placement, and text. Optional
-per-shot player names override the match name. Titles and filenames use the
-original editor shot number, such as `Judd Trump - Shot 03.mp4`.
+editor-style layout preset, and check the shot preview. **Top text** defaults
+to the player or match name. **Bottom text** defaults to **Snooker 2026** and
+can be edited or cleared. **Layout preview** shows how both captions will
+appear. **Canvas & video** and **Text size & position** adjust colors, zoom,
+placement, and text. Optional per-shot player names override the match name.
+Titles and filenames use the original editor shot number, such as `Judd Trump - Shot 03.mp4`.
+
+Click a Best Shots suggestion or choose a saved shot and click **Play shot**
+to watch it in the preview panel. Source playback jumps straight to the
+shot. Click a finished Short's title to play its vertical video, or use its
+**Download** link to save the MP4. Finished clips can play while the rest
+of the batch renders.
 
 Shorts render directly from the analyzed source and saved trims, preserving
 original audio. Replay and excluded records stay out. No description, voiceover,

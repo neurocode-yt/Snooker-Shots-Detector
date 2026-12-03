@@ -72,6 +72,8 @@ class ShortsSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     player_names: str = Field(min_length=1, max_length=160)
     shot_names: dict[int, str] = Field(default_factory=dict)
+    top_text: str = Field(default="", max_length=160)
+    bottom_text: str = Field(default="Snooker 2026", max_length=160)
     preset: Literal["classic", "snooker", "bright"] = "classic"
     background: str = "#000000"
     name_color: str = "#FFD700"
@@ -89,6 +91,14 @@ class ShortsSettings(BaseModel):
         value = " ".join(value.split())
         if not value or any(ord(c) < 32 for c in value):
             raise ValueError("Enter the player name or match names")
+        return value
+
+    @field_validator("top_text", "bottom_text")
+    @classmethod
+    def clean_overlay_text(cls, value: str) -> str:
+        value = " ".join(value.split())
+        if any(ord(c) < 32 for c in value):
+            raise ValueError("Use plain text for the Shorts overlay")
         return value
 
     @field_validator("shot_names")
@@ -146,28 +156,41 @@ def _font(size: int):
 def title_overlay(settings: ShortsSettings, shot_id: int) -> Image.Image:
     image = Image.new("RGBA", (WIDTH, HEIGHT))
     draw = ImageDraw.Draw(image)
-    lines = [
-        (
-            settings.shot_names.get(shot_id, settings.player_names),
-            settings.name_size,
-            settings.name_color,
-        ),
-        (f"Shot {shot_id:02d}", settings.shot_size, settings.shot_color),
-    ]
-    y = settings.title_y
-    for text, requested, color in lines:
-        size = requested
+    min_size = 8 if not (settings.top_text or settings.bottom_text) else 1
+
+    def fit(text, size, color):
         font = _font(size)
-        while draw.textbbox((0, 0), text, font=font, stroke_width=4)[2] > WIDTH - 96 and size > 8:
+        bounds = draw.textbbox((0, 0), text, font=font, stroke_width=4)
+        while bounds[2] > WIDTH - 96 and size > min_size:
             size -= 1
             font = _font(size)
-        bounds = draw.textbbox((0, 0), text, font=font, stroke_width=4)
+            bounds = draw.textbbox((0, 0), text, font=font, stroke_width=4)
+        return text, font, bounds, color
+
+    def centered(line, top):
+        text, font, bounds, color = line
         x = (WIDTH - (bounds[2] - bounds[0])) // 2 - bounds[0]
-        draw.text((x + 3, y - bounds[1] + 3), text, font=font, fill="#00000099", stroke_width=4)
+        draw.text((x + 3, top - bounds[1] + 3), text, font=font, fill="#00000099", stroke_width=4)
         draw.text(
-            (x, y - bounds[1]), text, font=font, fill=color, stroke_width=4, stroke_fill="#000000"
+            (x, top - bounds[1]), text, font=font, fill=color, stroke_width=4, stroke_fill="#000000"
         )
-        y += bounds[3] - bounds[1] + settings.line_spacing
+        return bounds[3] - bounds[1]
+
+    header = settings.top_text or settings.shot_names.get(shot_id, settings.player_names)
+    top_lines = [
+        fit(header, settings.name_size, settings.name_color),
+        fit(f"Shot {shot_id:02d}", settings.shot_size, settings.shot_color),
+    ]
+    y = settings.title_y
+    if settings.bottom_text:
+        footer = fit(settings.bottom_text, min(settings.shot_size, 72), settings.shot_color)
+        footer_bounds = footer[2]
+        footer_y = HEIGHT - 150 - (footer_bounds[3] - footer_bounds[1])
+        top_height = sum(bounds[3] - bounds[1] for _, _, bounds, _ in top_lines)
+        y = min(y, footer_y - top_height - 2 * settings.line_spacing - 12)
+        centered(footer, footer_y)
+    for line in top_lines:
+        y += centered(line, y) + settings.line_spacing
     return image
 
 
@@ -567,7 +590,9 @@ class ShortsManager:
             result = AnalysisResult.model_validate_json(
                 (directory / "snapshot.json").read_text("utf-8")
             )
-            settings = ShortsSettings.model_validate(batch["settings"])
+            # Historical snapshots used no footer. Keep resumed clips consistent with
+            # the ones already rendered for the same batch.
+            settings = ShortsSettings.model_validate({"bottom_text": "", **batch["settings"]})
             for shot in result.shots:
                 check_pause()
                 if self.stopping.is_set():

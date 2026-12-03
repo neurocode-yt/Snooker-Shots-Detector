@@ -131,9 +131,10 @@ def test_preview_and_overlay_keep_table_geometry_and_fit_long_names():
     assert geometry((1080, 1920), settings) == (1080, 1920, 0, 0)
     overlay = title_overlay(settings, 3)
     assert overlay.size == (1080, 1920)
-    bounds = overlay.getbbox()
+    bounds = overlay.crop((0, 0, 1080, 600)).getbbox()
     assert bounds and 0 <= bounds[0] < bounds[2] <= 1080
-    assert bounds[1] >= settings.title_y and bounds[3] < 600
+    assert bounds[1] >= settings.title_y
+    assert overlay.crop((0, 1500, 1080, 1920)).getbbox()
 
 
 def test_failure_resume_keeps_completed_clips_and_zip_only_contains_selected_videos(
@@ -323,7 +324,15 @@ def test_api_setup_export_and_download_keep_original_job_intact(saved_shorts, mo
         batch_url = f"{base}/{batch['batch_id']}"
         assert client.get(batch_url).json()["status"] == "completed"
         assert client.get(batch_url + "/zip").status_code == 200
-        assert client.get(batch_url + "/clips/1").content.startswith(b"rendered 1")
+        clip_url = batch_url + "/clips/1"
+        download = client.get(clip_url)
+        assert download.content.startswith(b"rendered 1")
+        assert download.headers["content-disposition"].startswith("attachment;")
+        playback = client.get(clip_url + "?inline=true", headers={"Range": "bytes=0-7"})
+        assert playback.status_code == 206
+        assert playback.content == b"rendered"
+        assert playback.headers["content-disposition"].startswith("inline;")
+        assert playback.headers["accept-ranges"] == "bytes"
         assert client.get(batch_url + "/clips/2").status_code == 404
         assert client.get(base + "/not-a-batch").status_code == 404
         assert client.get(base).json()["batch"]["completed"] == 2
