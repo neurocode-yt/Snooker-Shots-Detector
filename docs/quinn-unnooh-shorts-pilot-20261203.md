@@ -47,3 +47,39 @@ audio, on a 1080 × 1920 canvas. All five H.264/AAC clips decoded to completion.
 The video panels were compared against the corresponding source footage roughly
 every tenth of a second. The lowest luma correlation across 516 sampled frames
 was 0.999884.
+
+
+## Automated Best Shots check
+
+The automated detector starts from this project's 167 saved shot records.
+It looks for a visible cue-ball launch, projects usable wide views onto the
+table plane, and measures the cue and object-ball paths. Score changes add
+context when they can be attributed to the stroke. The ranking favours
+different passages of play when several nearby defensive shots have close
+scores.
+
+~~~powershell
+python -m tools.detect_best_shots data/jobs/20261202-201640-f72dd713/timeline.json --limit 5
+~~~
+
+| Rank | Shot | Source cue time | Visible evidence |
+|---:|---:|---:|---|
+| 1 | 122 | 1:25:01.44 | Quinn plays the white off the right cushion to reach the blocked yellow. |
+| 2 | 65 | 49:01.44 | Un-Nooh pots the black to win the frame 63–59. |
+| 3 | 163 | 2:04:14.20 | Un-Nooh goes off the left cushion to reach the pink from behind the black at 54–54. |
+| 4 | 8 | 11:37.70 | Un-Nooh cuts the red into left middle and takes the cue ball around the cushions. |
+| 5 | 120 | 1:24:20.04 | Un-Nooh leaves the white behind the brown and sends the yellow down-table. |
+
+The scan confirmed a visible launch for 115 of 167 records. The first API
+request took 129 seconds on the test workstation. A cached request for the
+same timeline returned its top five in 0.06 seconds.
+
+The manual pilot's other three picks (#38, #40, and #154) also passed the
+automatic highlight threshold. #121 and #130, both rolling tails, were
+excluded. The saved score change associated with #96 combines points from
+separate strokes, and the automatic ranking leaves this ambiguous record
+out of the safety category.
+
+On a second broadcast, a four-stroke Murphy–Un-Nooh spot check surfaced
+the score-changing blue at #237 and the late black at #80. This checks a
+different camera layout and a close-up finish.
