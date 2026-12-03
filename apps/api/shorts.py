@@ -30,6 +30,15 @@ def public_batch(batch):
     }
 
 
+def source_playback_bounds(shot):
+    """Keep the detector's measured finish when a saved export trim cuts it short."""
+    start, end = shot["clip_start"], shot["clip_end"]
+    stop = shot.get("observed_stop")
+    if isinstance(stop, (int, float)) and end < stop <= shot["cue_strike"] + 12:
+        end = stop
+    return {**shot, "preview_start": start, "preview_end": end}
+
+
 def install_shorts_routes(app, manager, edit_review, open_folder):
     async def call(operation):
         try:
@@ -102,7 +111,7 @@ def install_shorts_routes(app, manager, edit_review, open_folder):
         try:
             result = await call(lambda: best_shots_for_job(manager.store, job_id, limit))
             response.headers["Cache-Control"] = "no-store"
-            return result
+            return {**result, "shots": [source_playback_bounds(shot) for shot in result["shots"]]}
         except BestShotsBusy as exc:
             raise HTTPException(409, str(exc)) from exc
 
@@ -133,7 +142,7 @@ def install_shorts_routes(app, manager, edit_review, open_folder):
         )
 
     @app.get("/api/jobs/{job_id}/shorts/{batch_id}/clips/{shot_id}")
-    async def download_clip(job_id: str, batch_id: str, shot_id: int):
+    async def download_clip(job_id: str, batch_id: str, shot_id: int, inline: bool = False):
         batch = await call(lambda: manager.read(job_id, batch_id))
         clip = next((c for c in batch["clips"] if c["shot_id"] == shot_id), None)
         if clip is None:
@@ -142,7 +151,12 @@ def install_shorts_routes(app, manager, edit_review, open_folder):
         path = (directory / clip["filename"]).resolve()
         if path.parent != directory or not path.is_file():
             raise HTTPException(404, "Short not found")
-        return FileResponse(path, filename=path.name, media_type="video/mp4")
+        return FileResponse(
+            path,
+            filename=path.name,
+            media_type="video/mp4",
+            content_disposition_type="inline" if inline else "attachment",
+        )
 
     @app.post("/api/jobs/{job_id}/shorts/{batch_id}/open-folder")
     async def show_folder(job_id: str, batch_id: str, request: Request):

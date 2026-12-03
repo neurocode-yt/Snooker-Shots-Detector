@@ -1236,8 +1236,11 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         return FileResponse(path, filename=path.name)
 
     @app.get("/api/jobs/{job_id}/video")
-    async def stream_source(job_id: str) -> FileResponse:
-        meta = store.get_meta(job_id)
+    def stream_source(job_id: str) -> FileResponse:
+        try:
+            meta = store.get_meta(job_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(404, "Source video missing") from exc
         source_path = Path(meta["source_path"])
         path: Path | None = None
 
@@ -1245,22 +1248,33 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         # smaller than the camera original and is encoded with frequent
         # keyframes specifically so selecting a distant shot is immediate.
         try:
-            result = store.load_analysis(job_id)
-            if result.proxy_path:
-                proxy_path = Path(result.proxy_path)
-                if proxy_path.exists():
+            # Read only the compact timeline. load_selection_analysis has a
+            # dense-analysis compatibility fallback which is too costly here.
+            saved = json.loads((store.job_dir(job_id) / "timeline.json").read_text("utf-8"))
+            if saved.get("proxy_path"):
+                proxy_path = Path(saved["proxy_path"])
+                if proxy_path.is_file():
                     path = proxy_path
-            if path is None and Path(result.source_path).exists():
-                source_path = Path(result.source_path)
-        except FileNotFoundError:
+        except (OSError, ValueError, TypeError, AttributeError):
             pass
 
         # Convention fallback supports older analysis files that did not save
         # proxy_path.  The original remains the final compatibility fallback.
         conventional_proxy = store.job_dir(job_id) / "proxy" / "proxy.mp4"
-        if path is None and conventional_proxy.exists():
+        if path is None and conventional_proxy.is_file():
             path = conventional_proxy
-        if path is None and source_path.exists():
+        # Older filtered versions share their parent's proxy but omitted its
+        # path from the compact timeline. Do not load dense analysis to find it.
+        parent_id = meta.get("derived_from_job_id")
+        if path is None and parent_id and parent_id != job_id:
+            try:
+                parent = store.get_meta(parent_id)
+                parent_proxy = store.job_dir(parent_id) / "proxy" / "proxy.mp4"
+                if parent.get("source_path") == meta.get("source_path") and parent_proxy.is_file():
+                    path = parent_proxy
+            except FileNotFoundError:
+                pass
+        if path is None and source_path.is_file():
             path = source_path
         if path is None or not path.exists():
             raise HTTPException(404, "source video missing")

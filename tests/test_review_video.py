@@ -52,7 +52,7 @@ def test_review_shot_list_uses_compact_timeline(config, tmp_path):
     assert [shot["shot_id"] for shot in payload["shots"]] == [1]
 
 
-def test_review_video_prefers_proxy_and_supports_ranges(config, tmp_path):
+def test_review_video_prefers_proxy_and_supports_ranges(config, tmp_path, monkeypatch):
     jobs = tmp_path / "jobs"
     uploads = tmp_path / "uploads"
     config._data["paths"]["jobs_dir"] = str(jobs)
@@ -78,10 +78,14 @@ def test_review_video_prefers_proxy_and_supports_ranges(config, tmp_path):
         )
     )
 
+    # Every browser seek is a new range request. Dense detector vectors can be
+    # hundreds of MB and must never be loaded to find a review media path.
+    def heavy_analysis_forbidden(*args):
+        raise AssertionError("Media playback loaded the full detector analysis")
+
+    monkeypatch.setattr(JobStore, "load_analysis", heavy_analysis_forbidden)
     with TestClient(create_app(config)) as client:
-        response = client.get(
-            f"/api/jobs/{job_id}/video", headers={"Range": "bytes=0-4"}
-        )
+        response = client.get(f"/api/jobs/{job_id}/video", headers={"Range": "bytes=0-4"})
 
     assert response.status_code == 206
     assert response.content == b"proxy"
@@ -103,9 +107,33 @@ def test_review_video_falls_back_to_original_when_proxy_is_missing(config, tmp_p
     job_id = store.create(source, mode="strict")
 
     with TestClient(create_app(config)) as client:
-        response = client.get(
-            f"/api/jobs/{job_id}/video", headers={"Range": "bytes=0-5"}
-        )
+        response = client.get(f"/api/jobs/{job_id}/video", headers={"Range": "bytes=0-5"})
 
     assert response.status_code == 206
     assert response.content == b"source"
+
+
+def test_legacy_variant_seeks_parent_proxy_without_reading_dense_analysis(
+    config, tmp_path, monkeypatch
+):
+    config._data["paths"]["jobs_dir"] = str(tmp_path / "jobs")
+    source = tmp_path / "source.mp4"
+    source.write_bytes(b"original")
+    store = JobStore(config)
+    parent = store.create(source)
+    child = store.create(source)
+    meta = store.get_meta(child)
+    meta["derived_from_job_id"] = parent
+    store._write_meta(child, meta)
+    proxy = store.job_dir(parent) / "proxy/proxy.mp4"
+    proxy.parent.mkdir()
+    proxy.write_bytes(b"parent-proxy")
+    # A legacy/missing timeline and a huge (here deliberately corrupt) detector
+    # file must still be playable, with byte ranges and no detector deserialization.
+    (store.job_dir(child) / "analysis.json").write_text("unreadable dense analysis")
+    monkeypatch.setattr(
+        JobStore, "load_analysis", lambda *a: (_ for _ in ()).throw(AssertionError("dense load"))
+    )
+    with TestClient(create_app(config)) as client:
+        response = client.get(f"/api/jobs/{child}/video", headers={"Range": "bytes=0-5"})
+    assert response.status_code == 206 and response.content == b"parent"

@@ -53,3 +53,35 @@ def test_concurrent_detection_reports_conflict(endpoint):
 
     assert response.status_code == 409
     assert response.json() == {"detail": "Best Shots detection is already running"}
+
+
+def test_playback_bounds_include_a_measured_safety_leave_without_recomputing(endpoint):
+    client, detect = endpoint
+    suggestions = [
+        {
+            "shot_id": 120,
+            "cue_strike": 5060,
+            "clip_start": 5058,
+            "clip_end": 5063,
+            "observed_stop": 5069.25,
+        },
+        {
+            "shot_id": 65,
+            "cue_strike": 2941,
+            "clip_start": 2939,
+            "clip_end": 2946,
+            "observed_stop": 2976,
+        },
+        {"shot_id": 122, "cue_strike": 5101, "clip_start": 5099, "clip_end": 5108},
+    ]
+    detect.return_value["shots"] = suggestions
+
+    response = client.get(ROUTE)
+
+    assert response.status_code == 200
+    assert [(shot["preview_start"], shot["preview_end"]) for shot in response.json()["shots"]] == [
+        (5058, 5069.25),
+        (2939, 2946),
+        (5099, 5108),
+    ]
+    assert all("preview_end" not in shot for shot in suggestions)
