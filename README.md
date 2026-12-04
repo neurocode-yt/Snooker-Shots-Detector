@@ -231,6 +231,12 @@ stroke. It can surface a safety that automatic pots-only selection skipped.
 Results are saved for that timeline and source, so repeat requests can reuse
 them.
 
+Choose a name in **Player** to browse that player's saved shots, Best Shots,
+and ready clips. A new **Create Shorts** batch uses the selected player's
+included shots. **All players** also shows strokes where the striker could
+not be established. Player names come from supported scoreboard overlays or
+an explicit matchup in the video title or filename.
+
 Click **Make Shorts** on an analyzed video or in the shot editor to create one
 1080×1920 MP4 per included live shot. Enter the player or match names, choose an
 editor-style layout preset, and check the shot preview. **Top text** defaults

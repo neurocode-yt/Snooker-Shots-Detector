@@ -5,6 +5,7 @@
   const defaultBottomText = 'Snooker 2026';
   const busy = (batch) => ['queued', 'rendering'].includes(batch?.status);
   const resumable = (batch) => ['failed', 'interrupted', 'paused'].includes(batch?.status);
+  const byPlayer = (shots, playerId) => playerId ? shots.filter((shot) => shot.player_id === playerId) : shots;
   function settingsFrom(values, overrides, shots) {
     const settings = {
       player_names: values.player_names.trim(),
@@ -13,9 +14,10 @@
       preset: values.preset,
       shot_names: {},
     };
+    if (values.player_id) settings.player_id = values.player_id;
     for (const field of numberFields) settings[field] = Number(values[field]);
     for (const field of colorFields) settings[field] = values[field];
-    for (const shot of shots) {
+    for (const shot of byPlayer(shots, values.player_id)) {
       const name = (overrides[shot.shot_id] || '').trim();
       if (name) settings.shot_names[shot.shot_id] = name;
     }
@@ -31,10 +33,13 @@
   if (!root.document) return;
   const escape = (value) => root.snookerUI.escape(value);
   let dialog, jobId, setup, batch, selectedBatchId, pollTimer, previewTimer, previewController, previewUrl, session = 0, opener, submitting = false;
-  let detectionController;
+  let detectionController, bestRequested = false, automaticName = '';
   let recommendations = [], playback = null;
+  let legacyPlayers = new Map();
   const $ = (selector) => dialog.querySelector(selector);
   const field = (name) => $(`[name="${name}"]`);
+  const playerId = () => field('player_id').value;
+  const visibleShots = () => byPlayer(setup?.shots ?? [], playerId());
   const jobBase = () => `/api/jobs/${encodeURIComponent(jobId)}`;
   const base = () => `${jobBase()}/shorts`;
   const clipUrl = (shotId) => `${base()}/${encodeURIComponent(batch.batch_id)}/clips/${encodeURIComponent(shotId)}`;
@@ -52,7 +57,10 @@
     dialog.innerHTML = `<header class="shorts-header"><div><p class="eyebrow">ONE SHOT. ONE SHORT.</p><h2 id="shorts-heading">Make Shorts</h2><p class="muted" id="shorts-summary">Loading saved shots…</p></div><button type="button" class="shorts-close" aria-label="Close Make Shorts">✕</button></header>
       <div class="shorts-error notice hidden" role="alert"></div>
       <section class="shorts-best" aria-label="Best shots">
-        <button type="button" id="shorts-find-best" aria-controls="shorts-best-list">Find best shots</button>
+        <div class="shorts-best-actions">
+          <label id="shorts-player-filter" hidden>Player<select name="player_id" aria-label="Player"></select></label>
+          <button type="button" id="shorts-find-best" aria-controls="shorts-best-list">Find best shots</button>
+        </div>
         <p id="shorts-best-status" class="muted" role="status"></p>
         <ol id="shorts-best-list" hidden></ol>
       </section>
@@ -90,6 +98,7 @@
       opener?.focus();
     });
     $('#shorts-find-best').addEventListener('click', findBestShots);
+    field('player_id').addEventListener('change', changePlayer);
     $('#shorts-best-list').addEventListener('click', (event) => {
       const button = event.target.closest('[data-best-play]');
       if (!button) return;
@@ -148,8 +157,49 @@
     $('.shorts-error').textContent = message;
     $('.shorts-error').classList.toggle('hidden', !message);
   }
+  function playerName(id) {
+    return setup?.players?.find((player) => player.id === id)?.name ?? '';
+  }
+  function fillPlayerName() {
+    const input = field('player_names');
+    if (busy(batch) || resumable(batch) || (input.value.trim() && input.value !== automaticName)) return;
+    const matchName = (setup.players ?? []).map((player) => player.name).join(' vs ');
+    automaticName = (playerName(playerId()) || matchName).slice(0, 160);
+    input.value = automaticName;
+  }
+  function renderShotChoices() {
+    const shots = visibleShots();
+    const select = field('preview_shot');
+    const selection = select.value;
+    const filter = playerId();
+    select.innerHTML = shots.map((shot) => {
+      const name = filter ? '' : playerName(shot.player_id);
+      const label = [`Shot ${String(shot.shot_id).padStart(2, '0')}`, name, `${(shot.end - shot.start).toFixed(1)}s`].filter(Boolean).join(' · ');
+      return `<option value="${escape(shot.shot_id)}">${escape(label)}</option>`;
+    }).join('');
+    select.value = shots.some((shot) => String(shot.shot_id) === selection) ? selection : String(shots[0]?.shot_id ?? '');
+    select.disabled = !shots.length;
+    $('#shorts-play-preview').disabled = !shots.length;
+    dialog.querySelectorAll('[data-short-player]').forEach((label) => {
+      label.hidden = Boolean(filter && label.dataset.shortPlayer !== filter);
+    });
+    const suffix = setup.selection_changed ? ' · Selection changed since the previous batch; create again to use your edits.' : '';
+    const scope = filter ? playerName(filter) : 'individual vertical videos';
+    $('#shorts-summary').textContent = `${shots.length} included live shots · ${scope}${suffix}`;
+  }
+  function changePlayer() {
+    if (!setup) return;
+    renderShotChoices();
+    fillPlayerName();
+    renderBatch();
+    schedulePreview();
+    if (bestRequested && !detectionController) return findBestShots();
+  }
   async function findBestShots() {
+    if (detectionController) return;
+    bestRequested = true;
     const token = session;
+    const filter = playerId();
     const button = $('#shorts-find-best');
     const status = $('#shorts-best-status');
     const list = $('#shorts-best-list');
@@ -159,23 +209,29 @@
     list.hidden = true;
     status.textContent = 'Analyzing shots from the source video…';
     try {
-      const result = await json(`${base()}/best-shots?limit=5`, {signal:controller.signal});
-      if (token !== session) return;
+      const query = filter ? `&player_id=${encodeURIComponent(filter)}` : '';
+      const result = await json(`${base()}/best-shots?limit=5${query}`, {signal:controller.signal});
+      if (token !== session || filter !== playerId()) return;
       recommendations = result.shots;
       list.innerHTML = recommendations.map((shot) => {
         const number = escape(shot.shot_id);
-        const time = root.snookerUI.time(shot.cue_strike);
+        const detail = [filter ? '' : playerName(shot.player_id), root.snookerUI.time(shot.cue_strike)].filter(Boolean).map(escape).join(' · ');
         const reasons = shot.reasons.map(escape).join(' · ');
-        return `<li><button type="button" class="shorts-play-link" data-best-play="${number}" aria-label="Play source shot ${number}">Shot ${number}</button> <span class="muted">· ${time}</span><p>${reasons}</p></li>`;
+        return `<li><button type="button" class="shorts-play-link" data-best-play="${number}" aria-label="Play source shot ${number}">Shot ${number}</button> <span class="muted">· ${detail}</span><p>${reasons}</p></li>`;
       }).join('');
       list.hidden = !result.shots.length;
       status.textContent = result.shots.length
         ? `${result.analyzed_shots} shots checked`
-        : 'No shots met the highlight threshold.';
+        : filter ? 'No shots for this player met the highlight threshold.' : 'No shots met the highlight threshold.';
     } catch (error) {
-      if (error.name !== 'AbortError' && token === session) status.textContent = error.message;
+      if (error.name !== 'AbortError' && token === session && filter === playerId()) status.textContent = error.message;
     } finally {
-      if (token === session) button.disabled = false;
+      if (token === session) {
+        detectionController = null;
+        button.disabled = false;
+        // Let the previous lookup release its job lock before switching players.
+        if (filter !== playerId()) await findBestShots();
+      }
     }
   }
   function clearPlayback() {
@@ -232,7 +288,7 @@
     playVideo(`${clipUrl(clip.shot_id)}?inline=true`, clip.title);
   }
   function playSelectedShot() {
-    const shot = setup?.shots.find((item) => item.shot_id === Number(field('preview_shot').value));
+    const shot = visibleShots().find((item) => item.shot_id === Number(field('preview_shot').value));
     if (!shot) return;
     const clip = !setup.selection_changed && batch?.clips.find((item) => item.shot_id === shot.shot_id);
     if (clip) playRendered(clip);
@@ -240,7 +296,7 @@
   }
   function values() {
     const values = {}, overrides = {};
-    for (const name of ['player_names', 'top_text', 'bottom_text', 'preset', ...numberFields, ...colorFields]) values[name] = field(name).value;
+    for (const name of ['player_id', 'player_names', 'top_text', 'bottom_text', 'preset', ...numberFields, ...colorFields]) values[name] = field(name).value;
     dialog.querySelectorAll('[data-short-shot]').forEach((input) => { overrides[input.dataset.shortShot] = input.value; });
     return settingsFrom(values, overrides, setup.shots);
   }
@@ -256,7 +312,8 @@
   }
   async function renderPreview() {
     if (!dialog.open || playback) return;
-    if (!setup?.shots.length) {
+    if (!visibleShots().length) {
+      $('#shorts-preview-image').hidden = true;
       $('#shorts-preview-status').textContent = setup ? 'No included shots for layout preview.' : '';
       return;
     }
@@ -284,7 +341,7 @@
   function renderBatch() {
     $('.shorts-results').classList.toggle('hidden', !batch);
     $('#shorts-settings').disabled = submitting || busy(batch) || resumable(batch);
-    $('#shorts-start').disabled = submitting || busy(batch);
+    $('#shorts-start').disabled = submitting || busy(batch) || (!resumable(batch) && !visibleShots().length);
     $('#shorts-start').textContent = submitting ? 'Starting…' : batchLabel(batch);
     if (!batch) return;
     $('#shorts-pause').classList.toggle('hidden', !busy(batch));
@@ -296,10 +353,20 @@
     $('#shorts-progress').value = batch.completed;
     $('#shorts-zip').classList.toggle('hidden', batch.status !== 'completed');
     $('#shorts-zip').href = `${base()}/${batch.batch_id}/zip`;
-    $('#shorts-files').innerHTML = batch.clips.map((clip) => {
+    const filter = playerId();
+    // Older batches did not seal striker assignments. Keep those provided by
+    // setup when progress responses for that batch omit the fallback catalog.
+    const attributed = Object.hasOwn(batch.settings ?? {}, 'player_id') ? batch.clips : batch.clips.map((clip) => ({
+      ...clip,
+      player_id: clip.player_id ?? legacyPlayers.get(clip.shot_id),
+    }));
+    const clips = byPlayer(attributed, filter);
+    $('#shorts-files').innerHTML = clips.map((clip) => {
       const title = escape(clip.title);
-      return `<li><button type="button" class="shorts-play-link" data-short-play="${escape(clip.shot_id)}" aria-label="Play ${title}">${title}</button><span class="shorts-file-meta muted">${clip.duration.toFixed(1)}s <a download href="${clipUrl(clip.shot_id)}" aria-label="Download ${title}">Download</a></span></li>`;
-    }).join('');
+      const player = !filter && playerName(clip.player_id);
+      const attribution = player ? `<span class="shorts-file-player muted">${escape(player)}</span>` : '';
+      return `<li><div><button type="button" class="shorts-play-link" data-short-play="${escape(clip.shot_id)}" aria-label="Play ${title}">${title}</button>${attribution}</div><span class="shorts-file-meta muted">${clip.duration.toFixed(1)}s <a download href="${clipUrl(clip.shot_id)}" aria-label="Download ${title}">Download</a></span></li>`;
+    }).join('') || (filter ? '<li class="muted">No ready Shorts for this player.</li>' : '');
   }
   function poll() {
     clearTimeout(pollTimer);
@@ -315,7 +382,7 @@
   }
   async function start(event) {
     event.preventDefault();
-    if (submitting || busy(batch) || !$('#shorts-form').reportValidity()) return;
+    if (!setup || submitting || busy(batch) || (!resumable(batch) && !visibleShots().length) || !$('#shorts-form').reportValidity()) return;
     const token = session;
     submitting = true; renderBatch(); showError();
     try {
@@ -333,6 +400,11 @@
     if (dialog.open) return;
     const token = ++session;
     jobId = id; opener = button; setup = null; batch = null; submitting = false; selectedBatchId = batchId; recommendations = [];
+    detectionController = null; bestRequested = false; automaticName = '';
+    legacyPlayers = new Map();
+    $('#shorts-player-filter').hidden = true;
+    field('player_id').innerHTML = '<option value="">All players</option>';
+    field('player_id').value = '';
     $('#shorts-find-best').disabled = false;
     $('#shorts-best-status').textContent = '';
     $('#shorts-best-list').hidden = true;
@@ -354,15 +426,20 @@
       setup = data; batch = setup.batch;
       const settings = batch?.settings || {...setup.defaults, player_names:''};
       const sealedBatch = batch && (selectedBatchId || busy(batch) || resumable(batch));
+      const players = setup.players ?? [];
+      field('player_id').innerHTML += players.map((player) => `<option value="${escape(player.id)}">${escape(player.name)}</option>`).join('');
+      field('player_id').value = players.some((player) => player.id === settings.player_id) ? settings.player_id : '';
+      $('#shorts-player-filter').hidden = !players.length;
+      for (const shot of [...setup.shots, ...(batch?.clips ?? [])]) {
+        if (shot.player_id) legacyPlayers.set(shot.shot_id, shot.player_id);
+      }
       field('preset').innerHTML = Object.entries(setup.presets).map(([key, preset]) => `<option value="${escape(key)}">${escape(preset.label)}</option>`).join('');
       for (const name of ['player_names','preset', ...numberFields, ...colorFields]) field(name).value = settings[name];
       field('top_text').value = settings.top_text ?? '';
       field('bottom_text').value = settings.bottom_text ?? (sealedBatch ? '' : setup.defaults.bottom_text ?? defaultBottomText);
-      field('preview_shot').innerHTML = setup.shots.map((shot) => `<option value="${shot.shot_id}">Shot ${String(shot.shot_id).padStart(2,'0')} · ${(shot.end-shot.start).toFixed(1)}s</option>`).join('');
-      field('preview_shot').disabled = !setup.shots.length;
-      $('#shorts-play-preview').disabled = !setup.shots.length;
-      $('#shorts-name-overrides').innerHTML = setup.shots.map((shot) => `<label>Shot ${String(shot.shot_id).padStart(2,'0')} player name<input type="text" data-short-shot="${shot.shot_id}" maxlength="160" placeholder="Use match names" value="${escape(settings.shot_names?.[shot.shot_id] || '')}" /></label>`).join('');
-      $('#shorts-summary').textContent = `${setup.shots.length} included live shots · individual vertical videos${setup.selection_changed ? ' · Selection changed since the previous batch; create again to use your edits.' : ''}`;
+      $('#shorts-name-overrides').innerHTML = setup.shots.map((shot) => `<label data-short-player="${escape(shot.player_id)}">Shot ${String(shot.shot_id).padStart(2,'0')} player name<input type="text" data-short-shot="${shot.shot_id}" maxlength="160" placeholder="Use match names" value="${escape(settings.shot_names?.[shot.shot_id] || '')}" /></label>`).join('');
+      fillPlayerName();
+      renderShotChoices();
       updateLabels(); renderBatch(); renderPreview(); poll();
     } catch (error) {
       if (token !== session) return;

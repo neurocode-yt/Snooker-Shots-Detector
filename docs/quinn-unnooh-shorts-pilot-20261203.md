@@ -83,3 +83,14 @@ out of the safety category.
 On a second broadcast, a four-stroke Murphy–Un-Nooh spot check surfaced
 the score-changing blue at #237 and the late black at #80. This checks a
 different camera layout and a close-up finish.
+
+
+## Player filter check
+
+The app read Thepchaiya Un-Nooh and Fergal Quinn from the broadcast score
+strip. The reviewed project's 111 included shots contained 67 attributed to
+Un-Nooh, 37 attributed to Quinn, and seven that remained under **All players**.
+The filtered Best Shots returned the comeback black (#65) and safety (#120)
+for Un-Nooh, and the cushion escape (#122) for Quinn. The earlier 44-clip batch
+also supported browsing by player. Its file list contained 22 clips assigned to
+Un-Nooh, 13 assigned to Quinn, and nine without an established striker.

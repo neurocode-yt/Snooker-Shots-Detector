@@ -5,6 +5,8 @@
 .shorts-header p { margin: 0; }
 .shorts-close { flex-shrink: 0; padding: .5rem .75rem; }
 .shorts-best { border-bottom: 1px solid var(--border); padding-bottom: 1rem; margin-bottom: 1.2rem; }
+.shorts-best-actions { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .7rem; }
+.shorts-dialog .shorts-best-actions label { margin: 0; width: min(100%, 230px); }
 #shorts-best-status { font-size: .82rem; line-height: 1.5; margin: .55rem 0 0; }
 #shorts-best-status:empty { display: none; }
 #shorts-best-list { padding-left: 1.5rem; margin: .6rem 0 0; }
@@ -45,5 +47,6 @@
 .shorts-play-link { display: inline; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--accent); font: inherit; font-weight: 600; text-align: left; text-decoration: underline; text-underline-offset: .15em; overflow-wrap: anywhere; }
 .shorts-play-link:hover { background: transparent; }
 .shorts-file-meta { flex-shrink: 0; display: flex; gap: .5rem; align-items: baseline; }
+.shorts-file-player { display: block; margin-top: .15rem; }
 .shorts-error { margin-bottom: 1rem; }
 @media (max-width: 650px) { .shorts-dialog { padding: 1rem; } .shorts-grid { grid-template-columns: minmax(0, 1fr); gap: 1.3rem; } .shorts-preview { position: static; width: min(100%, 300px); justify-self: center; grid-row: 1; } }

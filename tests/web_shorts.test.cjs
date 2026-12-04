@@ -15,6 +15,17 @@ test('batch settings retain only included shot overrides and contain no generati
   assert.equal(settings.title_y,120);
   assert.equal(Object.hasOwn(settings,'voiceover'),false);
   assert.equal(Object.hasOwn(settings,'description'),false);
+  assert.equal(Object.hasOwn(settings,'player_id'),false);
+});
+
+test('one-player settings retain overrides only for that player', () => {
+  const settings = settingsFrom(
+    {...values, player_id:'right'},
+    {1:'Left override', 2:'Right override', 3:'Unassigned'},
+    [{shot_id:1, player_id:'left'}, {shot_id:2, player_id:'right'}, {shot_id:3, player_id:null}],
+  );
+  assert.equal(settings.player_id, 'right');
+  assert.deepEqual(settings.shot_names, {2:'Right override'});
 });
 
 test('overlay fields preserve the default footer and explicit blank', () => {
@@ -49,6 +60,7 @@ function dialogHarness(fetch) {
     removeAttribute(name) { delete this[name]; }
     scrollIntoView() {}
     showModal() { this.open = true; }
+    reportValidity() { return true; }
     querySelectorAll() { return []; }
     querySelector(selector) {
       if (!this.nodes.has(selector)) this.nodes.set(selector, new Element());
@@ -159,4 +171,116 @@ test('rendered playback ignores stale stills and unrendered shots play the sourc
   assert.equal(video.src, '/api/jobs/match/video#t=80,87');
   assert.equal(video.currentTime, 80);
   assert.equal(requests.length, 2);
+});
+
+const players = [{id:'left', name:'Alex <Lee>'}, {id:'right', name:'Bill Tan'}];
+const playerShots = [
+  {shot_id:1, start:15, end:20, player_id:'left'},
+  {shot_id:2, start:80, end:87, player_id:'right'},
+  {shot_id:3, start:100, end:105, player_id:null},
+];
+const response = (payload) => ({ok:true, json:async () => payload});
+
+test('player choice updates available shots, refreshes Best Shots, and scopes export', async () => {
+  let finishBest;
+  const pending = new Promise((resolve) => { finishBest = resolve; });
+  const requests = [];
+  const {window, dialog} = dialogHarness((url, options) => {
+    requests.push({url, options});
+    if (url.endsWith('/preview')) return {ok:true, blob:async () => new Blob()};
+    if (url.endsWith('limit=5')) return pending;
+    if (url.endsWith('player_id=right')) return response({
+      shots:[{shot_id:2, cue_strike:81, reasons:['Right shot'], player_id:'right'}],
+      analyzed_shots:3,
+    });
+    if (options?.method === 'POST') return response({batch_id:'right-batch', status:'queued', clips:[]});
+    return response({
+      presets:{classic:{label:'Classic'}}, defaults:values, batch:null, players, shots:playerShots,
+    });
+  });
+  await window.snookerShorts.open('match');
+  const filter = dialog.querySelector('[name="player_id"]');
+  const name = dialog.querySelector('[name="player_names"]');
+  const select = dialog.querySelector('[name="preview_shot"]');
+  const find = dialog.querySelector('#shorts-find-best').listeners.get('click');
+  assert.match(filter.innerHTML, /All players.*Alex &lt;Lee&gt;.*Bill Tan/);
+  assert.equal(name.value, 'Alex <Lee> vs Bill Tan');
+  assert.match(select.innerHTML, /Shot 01.*Alex &lt;Lee&gt;.*Shot 02.*Bill Tan.*Shot 03/);
+  const scanning = find();
+  filter.value = 'right';
+  filter.listeners.get('change')();
+  assert.equal(requests.filter((request) => request.url.includes('best-shots')).length, 1);
+  assert.equal(name.value, 'Bill Tan');
+  assert.match(select.innerHTML, /Shot 02/);
+  assert.doesNotMatch(select.innerHTML, /Shot 01|Shot 03/);
+  finishBest(response({shots:[{shot_id:1, cue_strike:16, reasons:['Stale left shot']}], analyzed_shots:3}));
+  await scanning;
+  const best = dialog.querySelector('#shorts-best-list');
+  assert.match(best.innerHTML, /Shot 2.*Right shot/);
+  assert.doesNotMatch(best.innerHTML, /Stale left shot/);
+  name.value = 'Custom title';
+  await dialog.querySelector('#shorts-form').listeners.get('submit')({preventDefault() {}});
+  const posted = JSON.parse(requests.at(-1).options.body);
+  assert.equal(posted.player_id, 'right');
+  assert.equal(posted.player_names, 'Custom title');
+});
+
+test('filtering rendered clips preserves playback and All players includes unassigned clips', async () => {
+  const batch = {
+    batch_id:'batch', status:'rendering', total:3, completed:3, settings:values,
+    clips:playerShots.map((shot) => ({...shot, title:`Ready shot ${shot.shot_id}`, duration:5})),
+  };
+  const {window, dialog} = dialogHarness((url) => {
+    if (url.endsWith('/preview')) return {ok:true, blob:async () => new Blob()};
+    if (url.endsWith('/pause')) return response({
+      ...batch, status:'paused', clips:batch.clips.map((clip) => ({...clip, player_id:null})),
+    });
+    return response({
+      presets:{classic:{label:'Classic'}}, defaults:values, players, shots:playerShots, batch,
+    });
+  });
+  await window.snookerShorts.open('match');
+  const filter = dialog.querySelector('[name="player_id"]');
+  const files = dialog.querySelector('#shorts-files');
+  const name = dialog.querySelector('[name="player_names"]');
+  files.listeners.get('click')({target:{closest:() => ({dataset:{shortPlay:'1'}})}});
+  filter.value = 'right';
+  filter.listeners.get('change')();
+  assert.match(files.innerHTML, /Ready shot 2/);
+  assert.doesNotMatch(files.innerHTML, /Ready shot [13]/);
+  assert.equal(name.value, values.player_names);
+  assert.equal(dialog.querySelector('#shorts-preview-video').src, '/api/jobs/match/shorts/batch/clips/1?inline=true');
+  await dialog.querySelector('#shorts-pause').listeners.get('click')();
+  assert.match(files.innerHTML, /Ready shot 2/);
+  filter.value = '';
+  filter.listeners.get('change')();
+  assert.match(files.innerHTML, /Ready shot 3/);
+});
+
+test('a sealed player selection defaults to its player and resumes with the original settings', async () => {
+  const batch = {
+    batch_id:'sealed', status:'paused', total:1, completed:0, clips:[],
+    settings:{...values, player_id:'right'},
+  };
+  const {window, dialog} = dialogHarness((url, options) => {
+    if (url.endsWith('/preview')) return {ok:true, blob:async () => new Blob()};
+    if (options?.method === 'POST') {
+      assert.equal(url, '/api/jobs/match/shorts/sealed/resume');
+      assert.equal(options.body, undefined);
+      return response({...batch, status:'queued'});
+    }
+    return response({
+      presets:{classic:{label:'Classic'}}, defaults:values, players, shots:[playerShots[1]], batch,
+    });
+  });
+  await window.snookerShorts.open('match');
+  const filter = dialog.querySelector('[name="player_id"]');
+  const start = dialog.querySelector('#shorts-start');
+  assert.equal(filter.value, 'right');
+  assert.equal(start.textContent, 'Resume Shorts');
+  filter.value = 'left';
+  filter.listeners.get('change')();
+  assert.equal(start.disabled, false);
+  await dialog.querySelector('#shorts-form').listeners.get('submit')({preventDefault() {}});
+  assert.equal(start.textContent, 'Rendering Shorts…');
 });
