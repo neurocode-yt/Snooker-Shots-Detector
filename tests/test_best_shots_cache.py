@@ -33,12 +33,19 @@ def test_detection_cache_tracks_saved_edits_without_changing_selection(tmp_path,
         }
 
     monkeypatch.setattr(service, "detect_best_shots", detect)
-    assert service.best_shots_for_job(store, job_id, 1)["shots"] == [{"shot_id": 1}]
-    assert service.best_shots_for_job(store, job_id, 2)["shots"] == [{"shot_id": 1}, {"shot_id": 2}]
+    assert service.best_shots_for_job(store, job_id, 1)["shots"] == [
+        {"shot_id": 1, "player_id": None}
+    ]
+    assert service.best_shots_for_job(store, job_id, 2)["shots"] == [
+        {"shot_id": 1, "player_id": None},
+        {"shot_id": 2, "player_id": None},
+    ]
     assert scans == [[1, 2]]
     assert store.load_selection_analysis(job_id).model_dump() == saved_before
 
     result.shots[0].included = False
     store.save_analysis(result)
-    assert service.best_shots_for_job(store, job_id, 2)["shots"] == [{"shot_id": 2}]
+    assert service.best_shots_for_job(store, job_id, 2)["shots"] == [
+        {"shot_id": 2, "player_id": None}
+    ]
     assert scans == [[1, 2], [2]]

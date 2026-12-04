@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 from snooker_ai.best_shots.detector import MODEL_VERSION, detect_best_shots
+from snooker_ai.best_shots.player_catalog import PlayerId, match_player_catalog
 from snooker_ai.jobs.lease import BEST_SHOTS_LOCK, JobLease
 from snooker_ai.jobs.store import JobStore
 from snooker_ai.types import AnalysisResult, JobStatus
@@ -50,7 +51,9 @@ def _cached(path: Path, signature: str) -> dict | None:
     return None
 
 
-def best_shots_for_job(store: JobStore, job_id: str, limit: int) -> dict:
+def best_shots_for_job(
+    store: JobStore, job_id: str, limit: int, player_id: PlayerId | None = None
+) -> dict:
     """Return current suggestions without changing the saved shot selection."""
     path = store.job_dir(job_id) / "best_shots.json"
     result, signature = _snapshot(store, job_id)
@@ -72,4 +75,12 @@ def best_shots_for_job(store: JobStore, job_id: str, limit: int) -> dict:
                 )
         finally:
             lease.release()
-    return {**ranked, "shots": ranked["shots"][:limit]}
+    players = match_player_catalog(store, result)
+    shots = []
+    for shot in ranked["shots"]:
+        assignment = players.assignments.get(shot["shot_id"])
+        if player_id is None or assignment == player_id:
+            shots.append({**shot, "player_id": assignment})
+            if len(shots) >= limit:
+                break
+    return {**ranked, "players": players.labels(), "shots": shots}

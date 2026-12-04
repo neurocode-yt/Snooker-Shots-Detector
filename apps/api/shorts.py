@@ -9,6 +9,7 @@ from fastapi import HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
 from snooker_ai.utils.models import BaseModel
 
+from snooker_ai.best_shots.player_catalog import PlayerId, match_player_catalog
 from snooker_ai.best_shots.service import BestShotsBusy, best_shots_for_job
 from snooker_ai.rendering.shorts import PRESETS, ShortsSettings, preview_png, selection_key
 
@@ -19,15 +20,30 @@ class PreviewBody(BaseModel):
     batch_id: str | None = None
 
 
-def public_batch(batch):
+def public_batch(batch, fallback_players: dict[int, PlayerId] | None = None):
     if batch is None:
         return None
-    return {key: value for key, value in batch.items() if key not in {"source_fingerprint"}} | {
-        "clips": [
-            {key: value for key, value in clip.items() if key != "file_identity"}
-            for clip in batch["clips"]
-        ]
-    }
+    # New batches seal striker assignments when rendering starts. Older batches
+    # can be displayed against the saved timeline when opened in the editor.
+    assignments = batch.get("shot_players")
+    clips = []
+    for clip in batch["clips"]:
+        player = (
+            assignments.get(str(clip["shot_id"]))
+            if assignments is not None
+            else (fallback_players or {}).get(clip["shot_id"])
+        )
+        clips.append(
+            {
+                **{key: value for key, value in clip.items() if key != "file_identity"},
+                "player_id": player,
+            }
+        )
+    return {
+        key: value
+        for key, value in batch.items()
+        if key not in {"source_fingerprint", "shot_players", "clips"}
+    } | {"clips": clips}
 
 
 def source_playback_bounds(shot):
@@ -59,10 +75,21 @@ def install_shorts_routes(app, manager, edit_review, open_folder):
             result, shots = (
                 manager.load_batch_source(job_id, batch_id)
                 if batch_id
-                else manager.load_source(job_id)
+                else manager.load_source(job_id, allow_empty=True)
             )
             batch = manager.read(job_id, batch_id) if batch_id else manager.latest(job_id)
+            players = match_player_catalog(manager.store, result)
+            assignments = players.assignments
+            if batch_id and batch.get("shot_players") is not None:
+                assignments = {s.shot_id: batch["shot_players"].get(str(s.shot_id)) for s in shots}
+            batch_player = batch["settings"].get("player_id") if batch and not batch_id else None
+            current_selection = [
+                s
+                for s in shots
+                if batch_player is None or assignments.get(s.shot_id) == batch_player
+            ]
             return {
+                "players": players.labels(),
                 "presets": PRESETS,
                 "defaults": ShortsSettings(player_names="Player name").model_dump(),
                 "shots": [
@@ -71,12 +98,13 @@ def install_shorts_routes(app, manager, edit_review, open_folder):
                         "start": s.clip_start,
                         "end": s.clip_end,
                         "needs_review": s.manual_review_required,
+                        "player_id": assignments.get(s.shot_id),
                     }
                     for s in shots
                 ],
-                "batch": public_batch(batch),
+                "batch": public_batch(batch, assignments),
                 "selection_changed": bool(
-                    batch and batch["selection_key"] != selection_key(result, shots)
+                    batch and batch["selection_key"] != selection_key(result, current_selection)
                 ),
             }
 
@@ -107,9 +135,14 @@ def install_shorts_routes(app, manager, edit_review, open_folder):
         )
 
     @app.get("/api/jobs/{job_id}/shorts/best-shots")
-    async def best_shots(response: Response, job_id: str, limit: int = Query(5, ge=1, le=20)):
+    async def best_shots(
+        response: Response,
+        job_id: str,
+        limit: int = Query(5, ge=1, le=20),
+        player_id: PlayerId | None = None,
+    ):
         try:
-            result = await call(lambda: best_shots_for_job(manager.store, job_id, limit))
+            result = await call(lambda: best_shots_for_job(manager.store, job_id, limit, player_id))
             response.headers["Cache-Control"] = "no-store"
             return {**result, "shots": [source_playback_bounds(shot) for shot in result["shots"]]}
         except BestShotsBusy as exc:

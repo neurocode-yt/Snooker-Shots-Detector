@@ -30,8 +30,8 @@ def test_best_shots_returns_detection_result_with_requested_limit(endpoint):
     assert default.status_code == custom.status_code == 200
     assert default.json() == custom.json() == detect.return_value
     assert detect.call_args_list == [
-        call(sentinel.store, "processed-match", 5),
-        call(sentinel.store, "processed-match", 3),
+        call(sentinel.store, "processed-match", 5, None),
+        call(sentinel.store, "processed-match", 3, None),
     ]
 
 
@@ -85,3 +85,11 @@ def test_playback_bounds_include_a_measured_safety_leave_without_recomputing(end
         (5099, 5108),
     ]
     assert all("preview_end" not in shot for shot in suggestions)
+
+
+def test_best_shots_passes_player_filter_and_rejects_unknown_players(endpoint):
+    client, detect = endpoint
+    assert client.get(ROUTE, params={"player_id": "right"}).status_code == 200
+    detect.assert_called_once_with(sentinel.store, "processed-match", 5, "right")
+    assert client.get(ROUTE, params={"player_id": "arbitrary name"}).status_code == 422
+    assert detect.call_count == 1

@@ -18,6 +18,7 @@ import cv2
 from PIL import Image, ImageDraw, ImageFont
 from snooker_ai.utils.models import BaseModel, ConfigDict, Field, field_validator
 
+from snooker_ai.best_shots.player_catalog import PlayerId, match_player_catalog
 from snooker_ai.config import Config
 from snooker_ai.jobs.lease import JobLease
 from snooker_ai.jobs.store import JobStore
@@ -72,6 +73,7 @@ class ShortsSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     player_names: str = Field(min_length=1, max_length=160)
     shot_names: dict[int, str] = Field(default_factory=dict)
+    player_id: PlayerId | None = None
     top_text: str = Field(default="", max_length=160)
     bottom_text: str = Field(default="Snooker 2026", max_length=160)
     preset: Literal["classic", "snooker", "bright"] = "classic"
@@ -218,10 +220,12 @@ def preview_png(result: AnalysisResult, settings: ShortsSettings, shot: ShotReco
     return buffer.getvalue()
 
 
-def selected_shots(result: AnalysisResult, config: Config) -> list[ShotRecord]:
+def selected_shots(
+    result: AnalysisResult, config: Config, *, allow_empty: bool = False
+) -> list[ShotRecord]:
     shots = Exporter(config)._filter_shots(result.shots, ExportRequest())
     shots.sort(key=lambda shot: (shot.clip_start, shot.shot_id))
-    if not shots:
+    if not shots and not allow_empty:
         raise ValueError("Include at least one live shot in the editor first")
     if len({shot.shot_id for shot in shots}) != len(shots):
         raise ValueError("Shot numbers must be unique")
@@ -439,7 +443,9 @@ class ShortsManager:
         path = max(manifests, key=lambda item: item.stat().st_mtime_ns)
         return self.read(job_id, path.parent.name)
 
-    def load_source(self, job_id: str) -> tuple[AnalysisResult, list[ShotRecord]]:
+    def load_source(
+        self, job_id: str, *, allow_empty: bool = False
+    ) -> tuple[AnalysisResult, list[ShotRecord]]:
         meta = self.store.get_meta(job_id)
         if meta.get("status") not in {JobStatus.COMPLETED.value, JobStatus.READY_FOR_REVIEW.value}:
             raise ValueError("Finish shot detection before making Shorts")
@@ -447,7 +453,7 @@ class ShortsManager:
         result = self.store.load_selection_analysis(job_id)
         if Path(result.source_path).resolve() != Path(meta["source_path"]).resolve():
             raise ValueError("Saved shots do not match this source video")
-        return result, selected_shots(result, self.config)
+        return result, selected_shots(result, self.config, allow_empty=allow_empty)
 
     def submit(self, job_id: str, settings: ShortsSettings) -> dict:
         if self.stopping.is_set():
@@ -459,14 +465,25 @@ class ShortsManager:
             )
         try:
             result, shots = self.load_source(job_id)
+            players = match_player_catalog(self.store, result)
+            if settings.player_id is not None:
+                shots = [s for s in shots if players.assignments.get(s.shot_id) == settings.player_id]
+                if not shots:
+                    raise ValueError("No included live shots have been assigned to this player")
             if set(settings.shot_names) - {shot.shot_id for shot in shots}:
                 raise ValueError("Player name overrides must refer to included live shots")
             fingerprint = self.store.source_fingerprint(result.source_path)
+            saved_settings = settings.model_dump(mode="json")
+            signature_settings = (
+                saved_settings
+                if settings.player_id is not None
+                else {key: value for key, value in saved_settings.items() if key != "player_id"}
+            )
             signature = hashlib.sha256(
                 json.dumps(
                     [
                         1,
-                        settings.model_dump(mode="json"),
+                        signature_settings,
                         fingerprint,
                         selection_key(result, shots),
                     ],
@@ -493,7 +510,8 @@ class ShortsManager:
                     "batch_id": signature,
                     "job_id": job_id,
                     "created_at": time.time(),
-                    "settings": settings.model_dump(mode="json"),
+                    "settings": saved_settings,
+                    "shot_players": {str(s.shot_id): players.assignments.get(s.shot_id) for s in shots},
                     "selection_key": selection_key(result, shots),
                     "source_fingerprint": fingerprint,
                     "total": len(shots),
