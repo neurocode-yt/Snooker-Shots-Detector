@@ -72,7 +72,7 @@
         <label>Bottom text<input name="bottom_text" type="text" placeholder="Leave blank to hide" maxlength="160" autocomplete="off" /></label>
       </div>
       <label>Layout preset<select name="preset"></select></label>
-      <details class="shorts-advanced"><summary>Canvas &amp; video</summary><div class="shorts-color-row"><label>Background<input name="background" type="color" /></label><label>Player text<input name="name_color" type="color" /></label><label>Shot text<input name="shot_color" type="color" /></label></div>
+      <details class="shorts-advanced"><summary>Canvas &amp; video</summary><div class="shorts-color-row"><label>Background tint<input name="background" type="color" /></label><label>Player text<input name="name_color" type="color" /></label><label>Shot text<input name="shot_color" type="color" /></label></div>
       <label>Video zoom <output data-short-value="video_zoom"></output><input name="video_zoom" type="range" min="0.5" max="2" step="0.05" /></label>
       <p class="muted shorts-help">1× keeps the full frame. Zooming in crops the edges.</p>
       <label>Video position <output data-short-value="video_y"></output><input name="video_y" type="range" min="0" max="1" step="0.01" /></label></details>
@@ -84,7 +84,7 @@
         <div class="shorts-preview-actions"><button type="button" id="shorts-play-preview" disabled>Play shot</button><button type="button" id="shorts-layout-preview" hidden>Layout preview</button></div>
         <p id="shorts-playing-title" class="muted" hidden></p>
         <div class="shorts-preview-frame"><img id="shorts-preview-image" alt="Shorts layout preview" hidden /><video id="shorts-preview-video" controls playsinline preload="none" hidden></video><p id="shorts-preview-status" class="muted" role="status">Preparing preview…</p></div>
-        <p class="muted shorts-help">1080 × 1920 · one MP4 per included live shot</p>
+        <p class="muted shorts-help">1080 × 1920 · new exports include a slow-motion replay</p>
       </section></div>`;
     document.body.appendChild(dialog);
     $('.shorts-close').addEventListener('click', () => dialog.close());

@@ -252,10 +252,12 @@ shot. Click a finished Short's title to play its vertical video, or use its
 **Download** link to save the MP4. Finished clips can play while the rest
 of the batch renders.
 
-Shorts render directly from the analyzed source and saved trims, preserving
-original audio. Replay and excluded records stay out. No description, voiceover,
-AI request, or upload is generated. Existing completed videos work immediately
-without detecting shots again. Review flagged shots in the editor if needed.
+New Shorts show the saved stroke at normal speed, dip briefly to black, and
+replay it once at 0.8× with a shorter setup. A darkened, blurred copy of the
+moving footage fills the vertical background. The original shot stays sharp,
+and both passes keep the match audio when available. Source playback in the
+preview panel uses the saved interval. Click a finished Short to watch its
+replay. Broadcast replay records and excluded strokes stay out of new batches.
 
 Rendering continues when the dialog closes. Reopen **Make Shorts** to see progress,
 download an individual MP4, **Download all ZIP**, or **Open Shorts folder**. Files
