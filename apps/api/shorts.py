@@ -113,15 +113,20 @@ def install_shorts_routes(app, manager, edit_review, open_folder):
     @app.post("/api/jobs/{job_id}/shorts/preview")
     async def preview(job_id: str, body: PreviewBody):
         def render():
-            result, shots = (
-                manager.load_batch_source(job_id, body.batch_id)
-                if body.batch_id
-                else manager.load_source(job_id)
-            )
+            settings = body.settings
+            if body.batch_id:
+                result, shots = manager.load_batch_source(job_id, body.batch_id)
+                batch = manager.read(job_id, body.batch_id)
+                if batch["status"] != "completed":
+                    settings = settings.model_copy(
+                        update={"presentation": batch["settings"].get("presentation", "single")}
+                    )
+            else:
+                result, shots = manager.load_source(job_id)
             shot = next((s for s in shots if s.shot_id == body.shot_id), None)
             if shot is None:
                 raise FileNotFoundError("Included live shot not found")
-            return preview_png(result, body.settings, shot)
+            return preview_png(result, settings, shot)
 
         return Response(
             await call(render), media_type="image/png", headers={"Cache-Control": "no-store"}

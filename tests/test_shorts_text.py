@@ -68,12 +68,14 @@ def test_overlay_text_has_a_length_limit(field):
         ShortsSettings.model_validate({"player_names": "Match", field: "x" * 161})
 
 
-def test_resumed_old_batch_does_not_add_footer_to_remaining_clips(saved_shorts, monkeypatch):
+def test_resumed_old_batch_keeps_original_footer_and_presentation(saved_shorts, monkeypatch):
     config, store, result = saved_shorts
     rendered = []
 
     def render(result, shot, settings, output, config):
-        rendered.append((shot.shot_id, settings.top_text, settings.bottom_text))
+        rendered.append(
+            (shot.shot_id, settings.top_text, settings.bottom_text, settings.presentation)
+        )
         if shot.shot_id == 3 and len(rendered) == 2:
             raise RuntimeError("Simulate interruption")
         test_shorts.fake_render(result, shot, settings, output, config)
@@ -81,7 +83,7 @@ def test_resumed_old_batch_does_not_add_footer_to_remaining_clips(saved_shorts, 
     monkeypatch.setattr("snooker_ai.rendering.shorts.render_short", render)
     manager = ShortsManager(config, store)
     try:
-        settings = ShortsSettings(player_names="Match", bottom_text="")
+        settings = ShortsSettings(player_names="Match", bottom_text="", presentation="single")
         started = manager.submit(result.job_id, settings)
         batch_id = started["batch_id"]
         failed = test_shorts.wait_batch(manager, result.job_id, batch_id)
@@ -89,7 +91,11 @@ def test_resumed_old_batch_does_not_add_footer_to_remaining_clips(saved_shorts, 
         directory = manager.directory(result.job_id, batch_id)
         manifest = directory / "manifest.json"
         old = json.loads(manifest.read_text("utf-8"))
-        del old["settings"]["top_text"], old["settings"]["bottom_text"]
+        del (
+            old["settings"]["top_text"],
+            old["settings"]["bottom_text"],
+            old["settings"]["presentation"],
+        )
         manifest.write_text(json.dumps(old), encoding="utf-8")
 
         manager.resume(result.job_id, batch_id)
@@ -97,6 +103,6 @@ def test_resumed_old_batch_does_not_add_footer_to_remaining_clips(saved_shorts, 
         assert resumed["status"] == "completed"
         assert resumed["clips"][0] == failed["clips"][0]
         assert resumed["settings"] == old["settings"]
-        assert rendered == [(1, "", ""), (3, "", ""), (3, "", "")]
+        assert rendered == [(1, "", "", "single"), (3, "", "", "single"), (3, "", "", "single")]
     finally:
         manager.close()

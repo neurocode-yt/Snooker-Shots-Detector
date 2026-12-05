@@ -24,6 +24,8 @@ from snooker_ai.jobs.lease import JobLease
 from snooker_ai.jobs.store import JobStore
 from snooker_ai.utils.work_control import WorkControl, WorkPaused, current_control, check_pause
 from snooker_ai.rendering.exporter import Exporter
+from snooker_ai.rendering.shorts_background import blurred_background, video_layers
+from snooker_ai.rendering.shorts_replay import replay_filters, replay_timing
 from snooker_ai.types import AnalysisResult, ExportRequest, JobStatus, ShotRecord
 from snooker_ai.utils.ffmpeg import ffprobe_json, find_ffmpeg, run_command
 from snooker_ai.utils.persistence import atomic_text
@@ -76,6 +78,7 @@ class ShortsSettings(BaseModel):
     player_id: PlayerId | None = None
     top_text: str = Field(default="", max_length=160)
     bottom_text: str = Field(default="Snooker 2026", max_length=160)
+    presentation: Literal["replay", "single"] = "replay"
     preset: Literal["classic", "snooker", "bright"] = "classic"
     background: str = "#000000"
     name_color: str = "#FFD700"
@@ -155,7 +158,7 @@ def _font(size: int):
     return ImageFont.load_default(size=size)
 
 
-def title_overlay(settings: ShortsSettings, shot_id: int) -> Image.Image:
+def title_overlay(settings: ShortsSettings, shot_id: int, *, replay: bool = False) -> Image.Image:
     image = Image.new("RGBA", (WIDTH, HEIGHT))
     draw = ImageDraw.Draw(image)
     min_size = 8 if not (settings.top_text or settings.bottom_text) else 1
@@ -183,14 +186,19 @@ def title_overlay(settings: ShortsSettings, shot_id: int) -> Image.Image:
         fit(header, settings.name_size, settings.name_color),
         fit(f"Shot {shot_id:02d}", settings.shot_size, settings.shot_color),
     ]
+    if replay:
+        top_lines.append(fit("REPLAY", min(50, settings.shot_size), settings.shot_color))
     y = settings.title_y
     if settings.bottom_text:
         footer = fit(settings.bottom_text, min(settings.shot_size, 72), settings.shot_color)
         footer_bounds = footer[2]
         footer_y = HEIGHT - 150 - (footer_bounds[3] - footer_bounds[1])
         top_height = sum(bounds[3] - bounds[1] for _, _, bounds, _ in top_lines)
-        y = min(y, footer_y - top_height - 2 * settings.line_spacing - 12)
+        y = min(y, footer_y - top_height - len(top_lines) * settings.line_spacing - 12)
         centered(footer, footer_y)
+    elif replay:
+        top_height = sum(bounds[3] - bounds[1] for _, _, bounds, _ in top_lines)
+        y = min(y, HEIGHT - 28 - top_height - (len(top_lines) - 1) * settings.line_spacing)
     for line in top_lines:
         y += centered(line, y) + settings.line_spacing
     return image
@@ -210,7 +218,11 @@ def preview_png(result: AnalysisResult, settings: ShortsSettings, shot: ShotReco
         cap.release()
     source = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
     w, h, x, y = geometry(source.size, settings)
-    canvas = Image.new("RGB", (WIDTH, HEIGHT), settings.background)
+    canvas = (
+        blurred_background(source, (WIDTH, HEIGHT), tint=settings.background)
+        if settings.presentation == "replay"
+        else Image.new("RGB", (WIDTH, HEIGHT), settings.background)
+    )
     canvas.paste(source.resize((w, h), Image.Resampling.BICUBIC), (x, y))
     overlay = title_overlay(settings, shot.shot_id)
     canvas.paste(overlay, (0, 0), overlay)
@@ -250,48 +262,93 @@ def selection_key(result: AnalysisResult, shots: list[ShotRecord]) -> str:
     ).hexdigest()
 
 
+def output_fps(result: AnalysisResult) -> float:
+    return min(60, max(1, result.metadata.fps or 30))
+
+
+def short_duration(result: AnalysisResult, shot: ShotRecord, settings: ShortsSettings) -> float:
+    if settings.presentation == "replay":
+        return replay_timing(shot, output_fps(result)).duration
+    return shot.duration()
+
+
 def render_short(
     result: AnalysisResult, shot: ShotRecord, settings: ShortsSettings, output: Path, config: Config
 ) -> None:
     ffmpeg = find_ffmpeg()
-    duration = shot.clip_end - shot.clip_start
-    fps = min(60, max(1, result.metadata.fps or 30))
+    fps = output_fps(result)
+    timing = replay_timing(shot, fps) if settings.presentation == "replay" else None
+    duration = timing.duration if timing is not None else shot.duration()
+    has_audio = result.metadata.has_audio
     overlay = output.with_suffix(".png")
-    title_overlay(settings, shot.shot_id).save(overlay)
+    replay_overlay = output.with_suffix(".replay.png")
     size = (result.metadata.width, result.metadata.height)
     if abs(result.metadata.rotation) % 180 == 90:
         size = size[::-1]
-    w, h, x, y = geometry(size, settings)
-    graph = (
-        f"[0:v:0]scale={w}:{h}:flags=bicubic,setsar=1,fps={fps}[clip];"
-        f"color=c={settings.background}:s={WIDTH}x{HEIGHT}:r={fps}:d={duration}[bg];"
-        f"[bg][clip]overlay={x}:{y}:shortest=1[base];"
-        "[base][1:v]overlay=0:0:format=auto,format=yuv420p[v]"
-    )
+    w, h, x, y = foreground = geometry(size, settings)
     exporter = Exporter(config)
     codec, _ = exporter._video_codec(ffmpeg)
     temporary = output.with_suffix(".partial.mp4")
+
+    if timing is not None:
+        # Legacy saved metadata can omit the audio flag. Check the file
+        # before choosing a silent replay graph.
+        if not has_audio:
+            has_audio = any(
+                stream.get("codec_type") == "audio"
+                for stream in ffprobe_json(result.source_path).get("streams", ())
+            )
+        inputs = timing.source_inputs(result.source_path) + [
+            "-i",
+            str(overlay),
+            "-i",
+            str(replay_overlay),
+        ]
+        filters = []
+        for index, stage in enumerate(("live", "replay")):
+            filters.append(
+                video_layers(
+                    f"{index}:v:0",
+                    f"{stage}base",
+                    canvas_size=(WIDTH, HEIGHT),
+                    foreground=foreground,
+                    fps=fps,
+                    tint=settings.background,
+                )
+            )
+            filters.append(
+                f"[{stage}base][{index + 2}:v]overlay=0:0:format=auto,format=yuv420p[{stage}]"
+            )
+        filters.extend(replay_filters(timing, has_audio=has_audio))
+        graph = ";".join(filters)
+        audio = ["-map", "[a]"] if has_audio else []
+    else:
+        inputs = ["-ss", str(shot.clip_start), "-i", result.source_path, "-i", str(overlay)]
+        graph = (
+            f"[0:v:0]scale={w}:{h}:flags=bicubic,setsar=1,fps={fps}[clip];"
+            f"color=c={settings.background}:s={WIDTH}x{HEIGHT}:r={fps}:d={duration}[bg];"
+            f"[bg][clip]overlay={x}:{y}:shortest=1[base];"
+            "[base][1:v]overlay=0:0:format=auto,format=yuv420p[v]"
+        )
+        audio = ["-map", "0:a:0?"]
+
     base = [
         ffmpeg,
         "-hide_banner",
         "-loglevel",
         "error",
         "-y",
-        "-ss",
-        str(shot.clip_start),
-        "-i",
-        result.source_path,
-        "-i",
-        str(overlay),
+        *inputs,
+        "-filter_complex_threads",
+        "2",
         "-filter_complex",
         graph,
         "-map",
         "[v]",
-        "-map",
-        "0:a:0?",
-        "-t",
-        str(duration),
+        *audio,
     ]
+    if timing is None:
+        base.extend(["-t", str(duration)])
 
     def encode(selected_codec):
         run_command(
@@ -315,6 +372,9 @@ def render_short(
         )
 
     try:
+        title_overlay(settings, shot.shot_id).save(overlay)
+        if timing is not None:
+            title_overlay(settings, shot.shot_id, replay=True).save(replay_overlay)
         try:
             encode(codec)
         except RuntimeError:
@@ -328,13 +388,12 @@ def render_short(
             actual_duration - duration
         ) > max(0.2, 2 / fps):
             raise RuntimeError(f"Shot {shot.shot_id} did not render completely; resume to retry it")
-        if result.metadata.has_audio and not any(
-            s.get("codec_type") == "audio" for s in raw.get("streams", [])
-        ):
+        if has_audio and not any(s.get("codec_type") == "audio" for s in raw.get("streams", [])):
             raise RuntimeError(f"Original audio is missing from shot {shot.shot_id}")
         temporary.replace(output)
     finally:
         overlay.unlink(missing_ok=True)
+        replay_overlay.unlink(missing_ok=True)
 
 
 class ShortsManager:
@@ -474,11 +533,11 @@ class ShortsManager:
                 raise ValueError("Player name overrides must refer to included live shots")
             fingerprint = self.store.source_fingerprint(result.source_path)
             saved_settings = settings.model_dump(mode="json")
-            signature_settings = (
-                saved_settings
-                if settings.player_id is not None
-                else {key: value for key, value in saved_settings.items() if key != "player_id"}
-            )
+            signature_settings = dict(saved_settings)
+            if settings.player_id is None:
+                signature_settings.pop("player_id")
+            if settings.presentation == "single":
+                signature_settings.pop("presentation")
             signature = hashlib.sha256(
                 json.dumps(
                     [
@@ -608,9 +667,11 @@ class ShortsManager:
             result = AnalysisResult.model_validate_json(
                 (directory / "snapshot.json").read_text("utf-8")
             )
-            # Historical snapshots used no footer. Keep resumed clips consistent with
-            # the ones already rendered for the same batch.
-            settings = ShortsSettings.model_validate({"bottom_text": "", **batch["settings"]})
+            # Historical snapshots used a solid background and a single pass.
+            # Keep resumed clips consistent with the already rendered batch.
+            settings = ShortsSettings.model_validate(
+                {"bottom_text": "", "presentation": "single", **batch["settings"]}
+            )
             for shot in result.shots:
                 check_pause()
                 if self.stopping.is_set():
@@ -638,7 +699,7 @@ class ShortsManager:
                         "shot_id": shot.shot_id,
                         "filename": filename,
                         "title": shot_title(settings, shot.shot_id),
-                        "duration": shot.duration(),
+                        "duration": short_duration(result, shot, settings),
                         "file_identity": [stat.st_size, stat.st_mtime_ns],
                     }
                 )

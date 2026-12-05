@@ -23,6 +23,7 @@ from snooker_ai.rendering.shorts import (
     preview_png,
     render_short,
     selected_shots,
+    short_duration,
     shot_filename,
     shot_title,
     title_overlay,
@@ -310,6 +311,7 @@ def test_api_setup_export_and_download_keep_original_job_intact(saved_shorts, mo
         setup = client.get(base).json()
         assert [s["shot_id"] for s in setup["shots"]] == [1, 3]
         assert set(setup["presets"]) == set(PRESETS)
+        assert setup["defaults"]["presentation"] == "replay"
         assert (
             client.post(
                 base, json={"player_names": "Player"}, headers={"Origin": "https://evil.example"}
@@ -339,9 +341,33 @@ def test_api_setup_export_and_download_keep_original_job_intact(saved_shorts, mo
         assert store.get_meta(result.job_id) == parent
 
 
-@pytest.mark.parametrize("audio", [False, True])
+def test_replay_export_gets_its_own_batch_and_reports_playback_length(saved_shorts, monkeypatch):
+    config, store, result = saved_shorts
+    monkeypatch.setattr("snooker_ai.rendering.shorts.render_short", fake_render)
+    manager = ShortsManager(config, store)
+    try:
+        single = ShortsSettings(player_names="Player", presentation="single")
+        latest = ShortsSettings(player_names="Player")
+        previous_id = manager.submit(result.job_id, single)["batch_id"]
+        previous = wait_batch(manager, result.job_id, previous_id)
+        new_id = manager.submit(result.job_id, latest)["batch_id"]
+        following = wait_batch(manager, result.job_id, new_id)
+
+        assert new_id != previous_id
+        assert previous["status"] == following["status"] == "completed"
+        assert previous["clips"][0]["duration"] == pytest.approx(result.shots[0].duration())
+        assert following["clips"][0]["duration"] == short_duration(result, result.shots[0], latest)
+        assert manager.submit(result.job_id, latest)["batch_id"] == new_id
+    finally:
+        manager.close()
+
+
+@pytest.mark.parametrize(
+    ("audio", "presentation"),
+    [(False, "replay"), (True, "replay"), (False, "single")],
+)
 def test_real_ffmpeg_short_and_preview_have_expected_geometry_duration_and_audio(
-    saved_shorts, audio
+    saved_shorts, audio, presentation
 ):
     config, store, result = saved_shorts
     source = Path(result.source_path)
@@ -372,16 +398,26 @@ def test_real_ffmpeg_short_and_preview_have_expected_geometry_duration_and_audio
             str(source),
         ]
     )
-    result.metadata.has_audio = audio
-    settings = ShortsSettings(player_names="Judd Trump", shot_names={3: "Mark Allen"})
+    # Deliberately leave has_audio absent in saved metadata to cover old jobs.
+    settings = ShortsSettings(
+        player_names="Judd Trump", shot_names={3: "Mark Allen"}, presentation=presentation
+    )
     output = source.parent / "test-short.mp4"
-    render_short(result, result.shots[0], settings, output, config)
+    shot = result.shots[0]
+    render_short(result, shot, settings, output, config)
     raw = ffprobe_json(output)
     video = next(s for s in raw["streams"] if s["codec_type"] == "video")
     assert (video["width"], video["height"]) == (1080, 1920)
-    assert abs(float(video["duration"]) - 0.7) < 0.09
+    expected = short_duration(result, shot, settings)
+    assert abs(float(video["duration"]) - expected) < 0.12
+    if presentation == "replay":
+        assert expected > 2 * shot.duration()
+    else:
+        assert expected == pytest.approx(0.7)
     assert any(s["codec_type"] == "audio" for s in raw["streams"]) == audio
-    with Image.open(io.BytesIO(preview_png(result, settings, result.shots[0]))) as image:
+    with Image.open(io.BytesIO(preview_png(result, settings, shot))) as image:
         assert image.size == (432, 768)
-        assert image.getpixel((0, 0)) == (0, 0, 0)
+        upper_background = image.crop((0, 0, 432, 30))
+        assert bool(upper_background.getbbox()) is (presentation == "replay")
     assert not output.with_suffix(".png").exists()
+    assert not output.with_suffix(".replay.png").exists()
