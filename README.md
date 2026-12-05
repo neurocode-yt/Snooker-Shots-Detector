@@ -252,12 +252,13 @@ shot. Click a finished Short's title to play its vertical video, or use its
 **Download** link to save the MP4. Finished clips can play while the rest
 of the batch renders.
 
-New Shorts show the saved stroke at normal speed, dip briefly to black, and
-replay it once at 0.8× with a shorter setup. A darkened, blurred copy of the
-moving footage fills the vertical background. The original shot stays sharp,
-and both passes keep the match audio when available. Source playback in the
-preview panel uses the saved interval. Click a finished Short to watch its
-replay. Broadcast replay records and excluded strokes stay out of new batches.
+New Shorts show the saved stroke at normal speed, then dissolve into a
+0.8× replay with a shorter setup. Applause starts at the dissolve and plays
+through the end of the replay. Both passes keep the match audio when
+available. A darkened, blurred copy of the moving footage fills the
+vertical background, with the original shot in sharp focus. Source playback
+in the preview panel uses the saved interval. Click a finished Short to watch
+its replay. Broadcast replay records and excluded strokes stay out of new batches.
 
 Rendering continues when the dialog closes. Reopen **Make Shorts** to see progress,
 download an individual MP4, **Download all ZIP**, or **Open Shorts folder**. Files

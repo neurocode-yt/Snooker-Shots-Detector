@@ -84,7 +84,7 @@
         <div class="shorts-preview-actions"><button type="button" id="shorts-play-preview" disabled>Play shot</button><button type="button" id="shorts-layout-preview" hidden>Layout preview</button></div>
         <p id="shorts-playing-title" class="muted" hidden></p>
         <div class="shorts-preview-frame"><img id="shorts-preview-image" alt="Shorts layout preview" hidden /><video id="shorts-preview-video" controls playsinline preload="none" hidden></video><p id="shorts-preview-status" class="muted" role="status">Preparing preview…</p></div>
-        <p class="muted shorts-help">1080 × 1920 · new exports include a slow-motion replay</p>
+        <p class="muted shorts-help">1080 × 1920 · new exports include a dissolve, slow-motion replay, and applause</p>
       </section></div>`;
     document.body.appendChild(dialog);
     $('.shorts-close').addEventListener('click', () => dialog.close());
