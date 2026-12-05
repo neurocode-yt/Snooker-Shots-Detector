@@ -9,6 +9,7 @@ from snooker_ai.types import ShotRecord
 REPLAY_SPEED = 0.8
 REPLAY_LEAD_IN = 0.9
 REPLAY_TRANSITION = 0.28
+APPLAUSE_VOLUME = 0.30
 
 
 def _seconds(value: float) -> str:
@@ -65,12 +66,67 @@ def replay_timing(shot: ShotRecord, fps: float) -> ReplayTiming:
     )
 
 
-def replay_filters(timing: ReplayTiming, *, has_audio: bool) -> list[str]:
-    """Join zero-based source layouts [live] and [replay] to [v] and optional [a]."""
+def _source_audio(timing: ReplayTiming) -> list[str]:
+    live_duration = _seconds(timing.live_duration)
+    replay_source = _seconds(timing.replay_source_duration)
+    replay_duration = _seconds(timing.replay_duration)
+    padded_duration = _seconds(timing.live_duration + timing.transition_duration)
+    return [
+        f"[0:a:0]atrim=duration={live_duration},asetpts=PTS-STARTPTS,"
+        f"apad=whole_dur={padded_duration},atrim=duration={padded_duration}[live_audio]",
+        f"[1:a:0]atrim=duration={replay_source},asetpts=PTS-STARTPTS,atempo={REPLAY_SPEED},"
+        f"apad=whole_dur={replay_duration},atrim=duration={replay_duration}[replay_audio]",
+    ]
+
+
+def _dissolve_filters(timing: ReplayTiming, *, has_audio: bool, applause_input: int) -> list[str]:
+    live_duration = _seconds(timing.live_duration)
+    transition = _seconds(timing.transition_duration)
+    playback = _seconds(timing.replay_source_duration)
+    fps = timing.fps
+
+    # The two holds overlap each other. Neither the original action nor the
+    # action at the beginning of the replay is absorbed into the dissolve.
+    filters = [
+        f"[live]trim=duration={live_duration},setpts=PTS-STARTPTS,fps={fps}:eof_action=pass,"
+        f"tpad=stop_mode=clone:stop_duration={_seconds(timing.transition_duration + 0.1)}[live_hold]",
+        f"[replay]trim=duration={playback},setpts=(PTS-STARTPTS)/{REPLAY_SPEED},"
+        f"fps={fps}:eof_action=pass,tpad=start_mode=clone:start_duration={transition}[replay_hold]",
+        f"[live_hold][replay_hold]xfade=transition=fade:duration={transition}:offset={live_duration},"
+        "format=yuv420p[v]",
+    ]
+
+    applause_duration = timing.transition_duration + timing.replay_duration
+    fade_seconds = min(0.2, 0.25 * applause_duration)
+    delay_ms = round(1000 * timing.live_duration)
+    applause_label = "applause" if has_audio else "a"
+    filters.append(
+        f"[{applause_input}:a:0]atrim=duration={_seconds(applause_duration)},asetpts=PTS-STARTPTS,"
+        f"volume={APPLAUSE_VOLUME},afade=t=out:st={_seconds(applause_duration - fade_seconds)}:"
+        f"d={_seconds(fade_seconds)},adelay={delay_ms}:all=1[{applause_label}]"
+    )
+    if has_audio:
+        filters.extend(_source_audio(timing))
+        filters.extend(
+            [
+                "[live_audio][replay_audio]concat=n=2:v=0:a=1[original]",
+                "[original][applause]amix=inputs=2:duration=longest:normalize=0:dropout_transition=0,"
+                "alimiter=limit=0.95:level=0:latency=1[a]",
+            ]
+        )
+    return filters
+
+
+def replay_filters(
+    timing: ReplayTiming, *, has_audio: bool, applause_input: int | None = None
+) -> list[str]:
+    """Join layouts [live] and [replay] to [v] and optional [a]."""
+    if applause_input is not None:
+        return _dissolve_filters(timing, has_audio=has_audio, applause_input=applause_input)
+
     live_duration = _seconds(timing.live_duration)
     transition_duration = _seconds(timing.transition_duration)
     replay_source = _seconds(timing.replay_source_duration)
-    replay_duration = _seconds(timing.replay_duration)
     fps = timing.fps
 
     # Fade a copy of the last live frame, so the saved live action stays at
@@ -85,11 +141,8 @@ def replay_filters(timing: ReplayTiming, *, has_audio: bool) -> list[str]:
     if not has_audio:
         return filters + ["[live_tail][slow_replay]concat=n=2:v=1:a=0[v]"]
 
-    padded_duration = _seconds(timing.live_duration + timing.transition_duration)
-    return filters + [
-        f"[0:a:0]atrim=duration={live_duration},asetpts=PTS-STARTPTS,"
-        f"apad=whole_dur={padded_duration},atrim=duration={padded_duration}[live_audio]",
-        f"[1:a:0]atrim=duration={replay_source},asetpts=PTS-STARTPTS,atempo={REPLAY_SPEED},"
-        f"apad=whole_dur={replay_duration},atrim=duration={replay_duration}[replay_audio]",
-        "[live_tail][live_audio][slow_replay][replay_audio]concat=n=2:v=1:a=1[v][a]",
-    ]
+    return (
+        filters
+        + _source_audio(timing)
+        + ["[live_tail][live_audio][slow_replay][replay_audio]concat=n=2:v=1:a=1[v][a]"]
+    )

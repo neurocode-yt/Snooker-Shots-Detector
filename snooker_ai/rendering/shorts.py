@@ -31,6 +31,7 @@ from snooker_ai.utils.ffmpeg import ffprobe_json, find_ffmpeg, run_command
 from snooker_ai.utils.persistence import atomic_text
 
 WIDTH, HEIGHT = 1080, 1920
+APPLAUSE_PATH = Path(__file__).with_name("assets") / "shorts-applause.flac"
 PRESETS = {
     "classic": {
         "label": "Editor classic",
@@ -78,7 +79,7 @@ class ShortsSettings(BaseModel):
     player_id: PlayerId | None = None
     top_text: str = Field(default="", max_length=160)
     bottom_text: str = Field(default="Snooker 2026", max_length=160)
-    presentation: Literal["replay", "single"] = "replay"
+    presentation: Literal["replay_applause", "replay", "single"] = "replay_applause"
     preset: Literal["classic", "snooker", "bright"] = "classic"
     background: str = "#000000"
     name_color: str = "#FFD700"
@@ -220,7 +221,7 @@ def preview_png(result: AnalysisResult, settings: ShortsSettings, shot: ShotReco
     w, h, x, y = geometry(source.size, settings)
     canvas = (
         blurred_background(source, (WIDTH, HEIGHT), tint=settings.background)
-        if settings.presentation == "replay"
+        if settings.presentation != "single"
         else Image.new("RGB", (WIDTH, HEIGHT), settings.background)
     )
     canvas.paste(source.resize((w, h), Image.Resampling.BICUBIC), (x, y))
@@ -267,7 +268,7 @@ def output_fps(result: AnalysisResult) -> float:
 
 
 def short_duration(result: AnalysisResult, shot: ShotRecord, settings: ShortsSettings) -> float:
-    if settings.presentation == "replay":
+    if settings.presentation != "single":
         return replay_timing(shot, output_fps(result)).duration
     return shot.duration()
 
@@ -277,7 +278,7 @@ def render_short(
 ) -> None:
     ffmpeg = find_ffmpeg()
     fps = output_fps(result)
-    timing = replay_timing(shot, fps) if settings.presentation == "replay" else None
+    timing = replay_timing(shot, fps) if settings.presentation != "single" else None
     duration = timing.duration if timing is not None else shot.duration()
     has_audio = result.metadata.has_audio
     overlay = output.with_suffix(".png")
@@ -319,8 +320,13 @@ def render_short(
             filters.append(
                 f"[{stage}base][{index + 2}:v]overlay=0:0:format=auto,format=yuv420p[{stage}]"
             )
-        filters.extend(replay_filters(timing, has_audio=has_audio))
+        applause_input = None
+        if settings.presentation == "replay_applause":
+            applause_input = 4
+            inputs.extend(["-stream_loop", "-1", "-i", str(APPLAUSE_PATH)])
+        filters.extend(replay_filters(timing, has_audio=has_audio, applause_input=applause_input))
         graph = ";".join(filters)
+        has_audio = has_audio or applause_input is not None
         audio = ["-map", "[a]"] if has_audio else []
     else:
         inputs = ["-ss", str(shot.clip_start), "-i", result.source_path, "-i", str(overlay)]
@@ -389,7 +395,7 @@ def render_short(
         ) > max(0.2, 2 / fps):
             raise RuntimeError(f"Shot {shot.shot_id} did not render completely; resume to retry it")
         if has_audio and not any(s.get("codec_type") == "audio" for s in raw.get("streams", [])):
-            raise RuntimeError(f"Original audio is missing from shot {shot.shot_id}")
+            raise RuntimeError(f"Audio is missing from shot {shot.shot_id}")
         temporary.replace(output)
     finally:
         overlay.unlink(missing_ok=True)
