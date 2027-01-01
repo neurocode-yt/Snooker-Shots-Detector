@@ -252,12 +252,15 @@ shot. Click a finished Short's title to play its vertical video, or use its
 **Download** link to save the MP4. Finished clips can play while the rest
 of the batch renders.
 
-New Shorts briefly freeze just before the cue strikes when the full table
-stays in view and the recorded footage clearly shows a direct pot. Over
-1.4 seconds, a white arrow traces the cue ball through contact and rebounds.
-A yellow arrow follows the object ball into the pocket. The arrows fade
-before play resumes. Ambiguous tracks, camera cuts, and routes cropped by
-the chosen zoom skip the freeze. The editor checks the paths at export time.
+New Shorts show the complete paths from the opening frame while the video
+keeps playing. A white arrow follows the cue ball through contact and
+rebounds. The other arrow matches the color of the ball going into the
+pocket. At the strike, both arrows drop to 20% opacity. They shrink toward
+their tips and fade out over the last 0.32 seconds of the live shot, leaving
+the dissolve and replay clear. The editor checks the paths at export time
+and skips the arrows if the camera moves, the shot or ball color is
+uncertain, or the chosen zoom cuts off either path. Existing exports keep
+their original timing.
 
 Shorts show the saved stroke at normal speed, then dissolve into a
 0.8× replay with a shorter setup. Applause starts at the dissolve and plays
