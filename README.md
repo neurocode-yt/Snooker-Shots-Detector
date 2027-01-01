@@ -37,7 +37,10 @@ Keep the repository in place or rerun the installer after moving it.
   shots up to 176 seconds and keeps the timing controls in match seconds.
 * **Export this shot only** renders the active match shot. The green export
   button renders every checked shot. Open a finished MP4 from the results
-  or click **Open folder**. Output stays in `~/Videos/Snooker Shorts` in a
+  in its own player or click **Open folder**. **Open in Windows** plays
+  the MP4 in your default app. Use **Latest export** in the library to
+  reopen the most recent batch after restarting the desktop app.
+  Output stays in `~/Videos/Snooker Shorts` in a
   separate folder for each export. Edits are temporary and never change
   the project's saved timeline. Export before switching projects or closing.
 

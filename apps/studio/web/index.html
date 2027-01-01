@@ -4,6 +4,7 @@
 <body>
 <header><button id="home" title="Project library"><svg width="35" height="35" viewBox="0 0 36 36"><rect width="36" height="36" rx="11" fill="#c6fa73"/><path d="M8 23 20 9h8L16 23Z" fill="#152510"/><circle cx="23" cy="24" r="4" fill="#152510"/></svg>Snooker <b>Shorts</b></button><span id="crumb">Project library</span><span class="spacer"></span><button id="import">＋　Import clip</button></header>
 <input id="file" type="file" accept="video/*,.mkv,.avi" hidden>
+<dialog id="viewer" aria-labelledby="movie-name"><div class="row"><strong id="movie-name"></strong><span class="spacer"></span><button id="dismiss">Close</button></div><video controls playsinline></video><p id="movie-error" role="status"></p><button id="native">Open in Windows</button></dialog>
 <main id="library">
 <section class="hero">
 <svg viewBox="0 0 580 290" aria-hidden="true"><defs>
@@ -18,7 +19,7 @@
 <path d="M-10 264 69 235" stroke="#d9b37b" stroke-width="10"/></g>
 <g style="filter:drop-shadow(5px 10px 7px #001f17bb)"><circle fill="url(#red)" cx="343" cy="132" r="22"/><circle fill="url(#white)" cx="102" cy="222" r="26"/></g></svg>
 <div><small>SHORTS STUDIO　 /　 9:16</small><h1>Cut a standout shot.</h1><p>Drop a video here or start from a saved match below.</p><button class="primary" id="choose">Choose a video　↗</button></div></section>
-<div class="row"><h2>Snooker AI projects</h2><span id="count"></span><span class="spacer"></span><input id="search" placeholder="Search projects" type="search"><button id="refresh">Refresh</button></div>
+<div class="row"><h2>Snooker AI projects</h2><span id="count"></span><span class="spacer"></span><button id="latest">Latest export</button><input id="search" placeholder="Search projects" type="search"><button id="refresh">Refresh</button></div>
 <div id="projects"></div></main>
 <main id="studio" hidden>
 <aside><div class="row"><h2>Shots</h2><span class="spacer"></span><button id="back">← Library</button></div>

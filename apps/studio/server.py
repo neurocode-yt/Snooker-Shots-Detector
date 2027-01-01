@@ -324,20 +324,58 @@ def create_studio(config, scratch: Path, destination: Path):
             raise HTTPException(404, "Export unavailable")
         return exports[token]
 
+    @app.get("/latest-export")
+    def latest_export():
+        # Restore only files created under the Studio export naming scheme.
+        files = [
+            p
+            for p in destination.glob("*/Shot *.mp4")
+            if re.fullmatch(r"[0-9a-f]{10}", p.parent.name)
+            and re.fullmatch(r"Shot [0-9]+\.mp4", p.name)
+            and p.is_file()
+            and p.resolve().parent.parent == destination.resolve()
+        ]
+        if not files:
+            return None
+        folder = max(files, key=lambda p: p.stat().st_mtime_ns).parent
+        token = uuid.uuid4().hex
+        exports[token] = dict(
+            folder=str(folder),
+            status="done",
+            files=sorted(p.name for p in files if p.parent == folder),
+        )
+        return {"token": token, "files": exports[token]["files"]}
+
     @app.get("/exports/{token}")
     def progress(token: str):
         return batch(token)
 
     @app.post("/exports/{token}/open")
     def open_folder(token: str):
-        os.startfile(batch(token)["folder"])
+        launch(Path(batch(token)["folder"]))
 
-    @app.get("/exports/{token}/{index}")
-    def finished(token: str, index: int):
+    def launch(path):
+        try:
+            os.startfile(str(path))
+        except OSError as exc:
+            raise HTTPException(409, f"Windows could not open {path}") from exc
+
+    def clip_path(token, index):
         state = batch(token)
         if not 0 <= index < len(state["files"]):
             raise HTTPException(404, "Still rendering")
-        return FileResponse(Path(state["folder"]) / state["files"][index])
+        path = Path(state["folder"]) / state["files"][index]
+        if not path.is_file():
+            raise HTTPException(404, "Exported video was moved or deleted.")
+        return path
+
+    @app.post("/exports/{token}/play/{index:int}")
+    def play_in_windows(token: str, index: int):
+        launch(clip_path(token, index))
+
+    @app.get("/exports/{token}/{index:int}")
+    def finished(token: str, index: int):
+        return FileResponse(clip_path(token, index), media_type="video/mp4")
 
     app.mount("/", StaticFiles(directory=Path(__file__).parent / "web", html=True))
     return app

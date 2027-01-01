@@ -69,7 +69,11 @@ h3 span{font-weight:400;font-size:12px}
 .times input{appearance:textfield}
 .times input::-webkit-inner-spin-button{display:none}
 #toast,#progress{position:fixed;z-index:3;bottom:22px;padding:15px 22px;border:1px solid #57645b;background:#252d29;box-shadow:0 10px 32px #0008;border-radius:15px;max-width:90vw}
-#toast{left:50%;transform:translateX(-50%);z-index:4}
+#toast{left:50%;transform:translateX(-50%);z-index:4;pointer-events:none;top:16px;bottom:auto}
+#viewer{background:var(--panel);border:1px solid var(--edge);border-radius:16px;padding:16px;max-height:96dvh}
+#viewer::backdrop{background:#000b}
+#viewer video{display:block;background:#000;width:min(78vw,42dvh);height:72dvh;margin:10px auto}
+#native{width:100%}
 #progress{left:18px;max-width:min(490px,90vw)}
 #outputs{max-height:160px;overflow:auto}
 #outputs button{margin:8px 6px 0 0}

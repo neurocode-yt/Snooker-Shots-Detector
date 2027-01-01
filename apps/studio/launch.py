@@ -66,6 +66,8 @@ def main():
             while not server.started:
                 time.sleep(0.1)
             url = "http://" + host + prefix + "/"
+            if sys.argv[1:] == ["--latest"]:
+                url += "?latest=1"
             if len(sys.argv) == 3 and sys.argv[1] == "--project":
                 from urllib.parse import urlencode
 

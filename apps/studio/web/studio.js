@@ -1,6 +1,6 @@
 'use strict';
 const $ = id => document.getElementById(id);
-const video = document.querySelector('video'), canvas = document.querySelector('canvas');
+const video = document.querySelector('#screen video'), canvas = document.querySelector('canvas');
 const fields = ['title','color','footer','zoom','position','enhance','style','start','strike','end'];
 let projects=[], shots=[], picks=[], selected=new Set(), current, data, bestOnly=false;
 let generation=0, manual=false, playback=false, busy=false, toastTimer, overlayTimer, overlayId=0;
@@ -248,6 +248,47 @@ $('apply').onclick=()=>{
 };
 $('return').onclick=()=>focusShot(current,false);
 $('close').onclick=()=>$('progress').hidden=true;
+function connectFolder(token){
+  $('folder').hidden=false;
+  $('folder').disabled=false;
+  $('folder').onclick=()=>api('exports/'+token+'/open',{}).catch(e=>toast(e.message));
+}
+const viewer=$('viewer'), movie=viewer.querySelector('video');
+$('dismiss').onclick=()=>viewer.close();
+viewer.onclose=()=>{movie.pause();movie.removeAttribute('src');movie.load();};
+function playExport(token,i,file){
+  video.pause();
+  toast('');
+  $('movie-name').textContent=file;
+  $('movie-error').textContent='';
+  $('native').onclick=async()=>{
+    movie.pause();
+    try{await api('exports/'+token+'/play/'+i,{});viewer.close();}
+    catch(e){$('movie-error').textContent=e.message;}
+  };
+  movie.onerror=()=>{
+    if(viewer.open)$('movie-error').textContent='Video could not load. Try Open in Windows.';
+  };
+  movie.src='exports/'+token+'/'+i;
+  viewer.showModal();
+  movie.play().catch(e=>{
+    if(viewer.open&&!movie.error&&e.name!=='AbortError')
+      $('movie-error').textContent='Press Play or choose Open in Windows.';
+  });
+}
+async function latestExport(){
+  try{
+    const last=await api('latest-export');
+    if(busy)return;
+    if(!last)return toast('No completed Shorts in the export folder yet.');
+    connectFolder(last.token);
+    $('progress').hidden=false;
+    $('status').textContent='Latest export';
+    $('outputs').replaceChildren(...last.files.map((file,i)=>
+      button('▶ '+file,()=>playExport(last.token,i,file))));
+  }catch(e){toast(e.message);}
+}
+$('latest').onclick=latestExport;
 async function render(edits,draft=false){
   if(!edits.length||busy)return;
   const origin=current, ticket=generation;
@@ -258,8 +299,7 @@ async function render(edits,draft=false){
   $('folder').disabled=true;$('status').textContent=draft?'Preparing preview…':'Starting export…';
   try{
     const token=await api('export/'+data.key+(draft?'?draft=true':''),edits);
-    $('folder').disabled=false;
-    $('folder').onclick=()=>api('exports/'+token+'/open').catch(e=>toast(e.message));
+    if(!draft)connectFolder(token);
     while(true){
       const state=await api('exports/'+token);
       $('status').textContent=(draft?'Preview · ':'')+(state.status==='done'?'Ready':state.status==='failed'?'Stopped':state.shot_id?'Rendering shot '+state.shot_id:'Preparing')+' · '+state.files.length+' / '+state.total;
@@ -269,7 +309,7 @@ async function render(edits,draft=false){
         const note=paths===true?' · Paths included':paths===false?' · No reliable paths':'';
         $('outputs').append(button('▶ '+file+note,()=>{
           const url='exports/'+token+'/'+i;
-          if(!current||$('studio').hidden){window.open(url);return;}
+          if(!draft||!current||$('studio').hidden)return playExport(token,i,file);
           playback=true;video.src=url;$('overlay').hidden=true;$('return').hidden=false;$('edit').inert=true;
           $('draft').hidden=true;
           $('label').textContent=(draft?'PREVIEW':'FINISHED SHORT')+'　 •　 '+file+note;video.play().catch(()=>{});
@@ -296,4 +336,5 @@ library().then(()=>{
   const id=new URLSearchParams(location.search).get('project');
   const project=projects.find(p=>p.id===id);
   if(project)openSource(project);
+  if(location.search==='?latest=1')latestExport();
 });

@@ -97,6 +97,18 @@ def test_project_shorts_do_not_modify_the_saved_selection(studio, tmp_path, monk
     assert wait(client, token)["files"] == ["Shot 002.mp4"]
     assert client.get("/exports/" + token).json()["reports"] == [{"paths": True}]
     assert client.get("/exports/" + token + "/0").content == b"ready"
+    opened = []
+    monkeypatch.setattr("apps.studio.server.os.startfile", opened.append, raising=False)
+    assert client.get(f"/exports/{token}/open").status_code in (404, 405)
+    assert client.post(f"/exports/{token}/open").is_success
+    assert Path(opened[0]) == tmp_path / "exports" / token[:10]
+    latest = client.get("/latest-export").json()
+    assert latest["files"] == ["Shot 002.mp4"]
+    url = "/exports/" + latest["token"]
+    assert client.get(url + "/0", headers={"Range": "bytes=0-2"}).content == b"rea"
+    assert client.post(url + "/play/0").is_success
+    assert Path(opened[1]) == Path(opened[0]) / "Shot 002.mp4"
+    assert client.post(url + "/play/1").status_code == 404
     assert renders == ["Alex"]
     changed = client.post("/export/" + key, json=[chosen | {"title": "Changed"}]).json()
     wait(client, changed)
