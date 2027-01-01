@@ -15,6 +15,9 @@ from snooker_ai.utils.work_control import current_control, check_pause
 
 logger = get_logger("ffmpeg")
 
+# Studio runs under pythonw, so each console tool would get its own window.
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
 
 @lru_cache(maxsize=32)
 def _supports_hide_banner(binary: str) -> bool:
@@ -22,6 +25,7 @@ def _supports_hide_banner(binary: str) -> bool:
     try:
         result = subprocess.run(
             [binary, "-hide_banner", "-version"],
+            creationflags=_NO_WINDOW,
             check=False,
             capture_output=True,
             text=True,
@@ -110,6 +114,7 @@ def supports_encoder(encoder: str, ffmpeg: str | None = None) -> bool:
     try:
         result = subprocess.run(
             [binary, "-hide_banner", "-encoders"],
+            creationflags=_NO_WINDOW,
             check=False,
             capture_output=True,
             text=True,
@@ -123,7 +128,10 @@ def supports_encoder(encoder: str, ffmpeg: str | None = None) -> bool:
 
 
 def _run_process(args, *, capture, timeout, cwd):
-    options = dict(text=True, cwd=str(cwd) if cwd else None, encoding="utf-8", errors="replace")
+    options = dict(
+        text=True, cwd=str(cwd) if cwd else None, encoding="utf-8", errors="replace",
+        creationflags=_NO_WINDOW,
+    )
     if current_control.get() is None:
         return subprocess.run(list(args), check=False, capture_output=capture, timeout=timeout, **options)
     check_pause()

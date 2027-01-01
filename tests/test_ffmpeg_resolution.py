@@ -1,8 +1,38 @@
 """Executable discovery skips stale FFmpeg shims earlier on PATH."""
 
+import subprocess
+import sys
+
 import pytest
 
 import snooker_ai.utils.ffmpeg as ffmpeg
+from snooker_ai.utils.work_control import WorkControl, current_control
+
+
+def test_media_discovery_suppresses_console_windows(monkeypatch):
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(kwargs["creationflags"])
+        return subprocess.CompletedProcess(args, 0, stdout="test_encoder")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert ffmpeg._supports_hide_banner.__wrapped__("test-ffprobe")
+    assert ffmpeg.supports_encoder.__wrapped__("test_encoder", "test-ffmpeg")
+    assert calls == [getattr(subprocess, "CREATE_NO_WINDOW", 0)] * 2
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows console allocation")
+@pytest.mark.parametrize("pausable", [False, True])
+def test_media_child_has_no_console(tmp_path, pausable):
+    token = current_control.set(WorkControl(tmp_path) if pausable else None)
+    try:
+        result = ffmpeg.run_command(
+            [sys.executable, "-c", "import ctypes; print(ctypes.windll.kernel32.GetConsoleWindow())"]
+        )
+        assert result.stdout.strip() == "0"
+    finally:
+        current_control.reset(token)
 
 
 @pytest.mark.parametrize(
