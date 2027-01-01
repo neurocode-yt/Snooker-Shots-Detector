@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Snooker Shorts</title>
+<link rel="stylesheet" href="style.css"><script defer src="studio.js"></script></head>
+<body>
+<header><button id="home" title="Project library"><svg width="35" height="35" viewBox="0 0 36 36"><rect width="36" height="36" rx="11" fill="#c6fa73"/><path d="M8 23 20 9h8L16 23Z" fill="#152510"/><circle cx="23" cy="24" r="4" fill="#152510"/></svg>Snooker <b>Shorts</b></button><span id="crumb">Project library</span><span class="spacer"></span><button id="import">＋　Import clip</button></header>
+<input id="file" type="file" accept="video/*,.mkv,.avi" hidden>
+<main id="library">
+<section class="hero">
+<svg viewBox="0 0 580 290" aria-hidden="true"><defs>
+<radialGradient id="red" cx=".32" cy=".25" r=".72"><stop stop-color="#ffb0ae"/><stop offset=".22" stop-color="#fc3d45"/><stop offset=".75" stop-color="#b0001c"/><stop offset="1" stop-color="#6e0012"/></radialGradient>
+<radialGradient id="white" cx=".36" cy=".2" r=".77"><stop stop-color="white"/><stop offset=".6" stop-color="#f1efe2"/><stop offset="1" stop-color="#a5bdb0"/></radialGradient>
+<pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M40 0H0V40" fill="none" stroke="#afffc0" opacity=".09"/></pattern>
+</defs>
+<rect width="580" height="290" fill="url(#grid)"/>
+<g stroke-linecap="round" stroke-linejoin="round" fill="none">
+<path d="M100 223 318 150 437 243 529 195m-19 -3 19 3-8 16" stroke="white" stroke-width="3.5"/>
+<path d="M367 119 536 27m-22 -1 22 1-10 20" stroke="#ff6474" stroke-width="4"/>
+<path d="M-10 264 69 235" stroke="#d9b37b" stroke-width="10"/></g>
+<g style="filter:drop-shadow(5px 10px 7px #001f17bb)"><circle fill="url(#red)" cx="343" cy="132" r="22"/><circle fill="url(#white)" cx="102" cy="222" r="26"/></g></svg>
+<div><small>SHORTS STUDIO　 /　 9:16</small><h1>Cut a standout shot.</h1><p>Drop a video here or start from a saved match below.</p><button class="primary" id="choose">Choose a video　↗</button></div></section>
+<div class="row"><h2>Snooker AI projects</h2><span id="count"></span><span class="spacer"></span><input id="search" placeholder="Search projects" type="search"><button id="refresh">Refresh</button></div>
+<div id="projects"></div></main>
+<main id="studio" hidden>
+<aside><div class="row"><h2>Shots</h2><span class="spacer"></span><button id="back">← Library</button></div>
+<div id="filters"><div class="tabs"><button id="best">Best shots</button><button id="all">All shots</button></div>
+<select id="players" aria-label="Filter by player"></select></div>
+<p id="ranking"></p>
+<div class="row"><button id="select">Select visible</button><span class="spacer"></span><button id="clear">Clear all</button></div>
+<div id="shots"></div></aside>
+<section id="monitor"><small id="label">SOURCE PREVIEW　 •　 9:16</small>
+<div id="screen"><canvas width="270" height="480"></canvas><video playsinline preload="auto"></video><img alt="" id="overlay"></div>
+<div class="transport"><button id="play">▶ Play</button><input id="seek" type="range" step=".01" aria-label="Playhead"><output id="time"></output></div>
+<button id="return" hidden>← Back to edit</button></section>
+<aside id="edit">
+<h2 id="heading"></h2><p>Changes apply to this shot</p>
+<div class="row"><label>Headline<input id="title" maxlength="160"></label><input type="color" id="color" aria-label="Title color"></div>
+<label>Footer<input id="footer" maxlength="160"></label>
+<h3>Framing</h3>
+<label>Zoom <output id="scale"></output><input id="zoom" type="range" min=".5" max="2" step=".01"></label>
+<label>Vertical position<input id="position" type="range" min="0" max="1" step=".01"></label>
+<label class="check"><input id="enhance" type="checkbox"> Enhance color &amp; detail</label>
+<h3>Timing <span>seconds</span></h3>
+<div class="times"></div>
+<label>Playback<select id="style"><option value="live_trajectory">Ball paths + replay + applause</option><option value="replay_applause">Replay + applause</option><option value="replay">Replay only</option><option value="single">Single play · plain background</option></select></label>
+<p id="hint">Paths appear on export for clear pots. Set strike at cue contact.</p>
+<button id="apply">Copy style to selected shots</button>
+<div class="bottom"><button id="one">Export this shot only</button><button id="export" class="primary">Export</button><p>1080 × 1920　·　MP4　·　One file per shot</p></div>
+</aside></main>
+<section id="progress" hidden><div class="row"><strong id="status"></strong><span class="spacer"></span><button id="folder">Open folder</button><button id="close">×</button></div><div id="outputs"></div></section>
+<div id="toast" hidden role="status"></div><div id="drop" hidden>Drop your clip to edit</div>
+</body></html>

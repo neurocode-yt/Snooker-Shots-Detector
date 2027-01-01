@@ -6,6 +6,32 @@ Upload a full match or highlights reel → detect genuine cue strikes and ball-s
 points → remove dead time between shots → automatically export a joined video.
 The web timeline remains available for optional inspection.
 
+### Snooker Shorts desktop (Windows)
+
+Run `./apps/studio/install.ps1` in PowerShell after setting up the repository's
+`.venv`. Double-click **Snooker Shorts** on the desktop. The shortcut launches a
+private local service in a separate Microsoft Edge app window. It uses the
+same configured job library as Snooker AI and works with the main server closed.
+Keep the repository in place or rerun the installer after moving it.
+
+* Click a processed project. **Best shots** ranks up to 20 candidates and
+  checks the first five by default. On a first scan, you can work in **All shots**
+  while ranking and player identification finish. Existing selections are
+  preserved when results arrive. Changing the player selects that player's
+  highest ranked visible shots.
+* Drop one video into the window or use **Import clip**. Set the playhead at
+  cue contact and click **Set here** under **Strike**. Adjust the start and end
+  the same way. Imported clips initially use a two-second lead-in or half
+  the duration for shorter footage. One imported clip makes one Short.
+* The source preview shows framing and titles. Set zoom, vertical position,
+  color, headline, footer, enhancement and replay style. Check the finished
+  MP4 for tracking, final sharpening, replay and audio.
+* **Export this shot only** renders the active match shot. The green export
+  button renders every checked shot. Open a finished MP4 from the results
+  or click **Open folder**. Output stays in `~/Videos/Snooker Shorts` in a
+  separate folder for each export. Edits are temporary and never change
+  the project's saved timeline. Export before switching projects or closing.
+
 > **Phase 1 baseline:** rule-based visual pipeline (scene cuts, table mask,
 > camera-motion compensation, residual table motion, cue-ball trajectories, state machine,
 > replay heuristics). Learned detectors/temporal models are scaffolded for Phase 2/3.
