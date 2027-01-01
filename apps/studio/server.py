@@ -293,7 +293,7 @@ def create_studio(config, scratch: Path, destination: Path):
         folder = (scratch if draft else destination) / token[:10]
         folder.mkdir(parents=True)
         state = exports[token] = dict(
-            status="rendering", folder=str(folder), total=len(plan), files=[]
+            status="rendering", folder=str(folder), total=len(plan), files=[], reports=[]
         )
 
         def work():
@@ -301,13 +301,16 @@ def create_studio(config, scratch: Path, destination: Path):
                 for shot, settings, enhance, identity in plan:
                     state["shot_id"] = shot.shot_id
                     path = folder / f"Shot {shot.shot_id:03d}.mp4"
-                    cached = rendered_previews.get(identity)
+                    cached, report = rendered_previews.get(identity, (None, {}))
                     if cached and cached.is_file():
                         shutil.copyfile(cached, path)
                     else:
-                        render_short(result, shot, settings, path, config, enhance=enhance)
+                        render_short(
+                            result, shot, settings, path, config, enhance=enhance, report=report
+                        )
                     if draft:
-                        rendered_previews[identity] = path
+                        rendered_previews[identity] = path, report
+                    state["reports"].append(report)
                     state["files"].append(path.name)
                 state["status"] = "done"
             except Exception as exc:

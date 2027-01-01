@@ -265,12 +265,14 @@ async function render(edits,draft=false){
       $('status').textContent=(draft?'Preview · ':'')+(state.status==='done'?'Ready':state.status==='failed'?'Stopped':state.shot_id?'Rendering shot '+state.shot_id:'Preparing')+' · '+state.files.length+' / '+state.total;
       state.files.forEach((file,i)=>{
         if(i<$('outputs').children.length)return;
-        $('outputs').append(button('▶ '+file,()=>{
+        const paths=state.reports?.[i]?.paths;
+        const note=paths===true?' · Paths included':paths===false?' · No reliable paths':'';
+        $('outputs').append(button('▶ '+file+note,()=>{
           const url='exports/'+token+'/'+i;
           if(!current||$('studio').hidden){window.open(url);return;}
           playback=true;video.src=url;$('overlay').hidden=true;$('return').hidden=false;$('edit').inert=true;
           $('draft').hidden=true;
-          $('label').textContent=(draft?'PREVIEW':'FINISHED SHORT')+'　 •　 '+file;video.play().catch(()=>{});
+          $('label').textContent=(draft?'PREVIEW':'FINISHED SHORT')+'　 •　 '+file+note;video.play().catch(()=>{});
         }));
       });
       if(state.status==='failed')throw Error(state.error);

@@ -30,7 +30,10 @@ Keep the repository in place or rerun the installer after moving it.
   color, headline, footer, enhancement and replay style. Check the finished
   result with **Preview Short with effects** for tracking, final sharpening,
   replay and audio. This creates a temporary MP4. Exporting without further
-  edits reuses it. Source playback uses a small local preview for match
+  edits reuses it. Results show **Paths included** or **No reliable paths**
+  when ball tracking is enabled. For a clear safety rebound into a pack,
+  the red line stops at the next collision to avoid switching balls.
+  Source playback uses a small local preview for match
   shots up to 176 seconds and keeps the timing controls in match seconds.
 * **Export this shot only** renders the active match shot. The green export
   button renders every checked shot. Open a finished MP4 from the results

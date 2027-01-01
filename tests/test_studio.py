@@ -83,7 +83,8 @@ def test_project_shorts_do_not_modify_the_saved_selection(studio, tmp_path, monk
 
     renders = []
 
-    def render(result, shot, settings, path, config, *, enhance):
+    def render(result, shot, settings, path, config, *, enhance, report):
+        report["paths"] = True
         assert shot.shot_id == 2 and shot.clip_start == 10.5 and enhance
         renders.append(settings.player_names)
         path.write_bytes(b"ready")
@@ -94,6 +95,7 @@ def test_project_shorts_do_not_modify_the_saved_selection(studio, tmp_path, monk
     assert not (tmp_path / "exports").exists()
     token = client.post("/export/" + key, json=[chosen]).json()
     assert wait(client, token)["files"] == ["Shot 002.mp4"]
+    assert client.get("/exports/" + token).json()["reports"] == [{"paths": True}]
     assert client.get("/exports/" + token + "/0").content == b"ready"
     assert renders == ["Alex"]
     changed = client.post("/export/" + key, json=[chosen | {"title": "Changed"}]).json()

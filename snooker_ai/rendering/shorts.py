@@ -302,9 +302,10 @@ def render_short(
     config: Config,
     *,
     enhance: bool = False,
+    report: dict | None = None,
 ) -> float:
     with ExitStack() as scratch:
-        return _render_short(result, shot, settings, output, config, scratch, enhance)
+        return _render_short(result, shot, settings, output, config, scratch, enhance, report)
 
 
 def _render_short(
@@ -315,6 +316,7 @@ def _render_short(
     config: Config,
     scratch: ExitStack,
     enhance: bool = False,
+    report: dict | None = None,
 ) -> float:
     ffmpeg = find_ffmpeg()
     fps = output_fps(result)
@@ -362,6 +364,8 @@ def _render_short(
             arrow_pattern = write_arrow_frames(
                 trajectory, arrow_dir, foreground, timing.hold_frames
             )
+    if report is not None and live_arrows:
+        report["paths"] = arrow_pattern is not None
     duration = timing.duration if timing is not None else shot.duration()
 
     if timing is not None:
@@ -641,6 +645,7 @@ class ShortsManager:
                     ]
                 )
                 if settings.presentation == "live_trajectory":
+                    signature_parts.append("safety-rebounds-v1")
                     signature_parts.append([shot.evidence.get("pot_confirmation") for shot in shots])
             signature = hashlib.sha256(
                 json.dumps(signature_parts, sort_keys=True).encode()
