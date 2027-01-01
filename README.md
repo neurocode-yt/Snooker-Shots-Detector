@@ -252,7 +252,14 @@ shot. Click a finished Short's title to play its vertical video, or use its
 **Download** link to save the MP4. Finished clips can play while the rest
 of the batch renders.
 
-New Shorts show the saved stroke at normal speed, then dissolve into a
+New Shorts briefly freeze just before the cue strikes when the full table
+stays in view and the recorded footage clearly shows a direct pot. Over
+1.4 seconds, a white arrow traces the cue ball through contact and rebounds.
+A yellow arrow follows the object ball into the pocket. The arrows fade
+before play resumes. Ambiguous tracks, camera cuts, and routes cropped by
+the chosen zoom skip the freeze. The editor checks the paths at export time.
+
+Shorts show the saved stroke at normal speed, then dissolve into a
 0.8× replay with a shorter setup. Applause starts at the dissolve and plays
 through the end of the replay. Both passes keep the match audio when
 available. A darkened, blurred copy of the moving footage fills the
