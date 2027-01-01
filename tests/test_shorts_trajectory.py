@@ -1,12 +1,17 @@
 """Known source coordinates for a direct pot with a cue-ball rebound."""
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
 import pytest
 
-from snooker_ai.rendering.shorts_trajectory import detect_trajectory
+from snooker_ai.rendering.shorts_trajectory import (
+    detect_trajectory,
+    _safety_route,
+    _white_center_visible,
+)
 from snooker_ai.types import AnalysisResult, PotStatus, ShotRecord, VideoMetadata
 
 
@@ -124,3 +129,27 @@ def test_live_does_not_show_a_ball_whose_color_conflicts_with_the_score(tmp_path
 
     assert detect_trajectory(result, shot) is not None
     assert detect_trajectory(result, shot, live=True) is None
+
+
+def test_safety_stops_at_pack_after_observed_rail_rebound():
+    mask = np.ones((120, 240), np.uint8)
+    mask[:, 200:] = 0
+    table = SimpleNamespace(shape=mask.shape, mask=mask, diameter=10, pockets=[])
+    ball = SimpleNamespace(point=np.array([170, 50]), color="warm")
+    pack = SimpleNamespace(point=np.array([100, 70]), color="warm")
+    points = [(170, 50), (180, 52), (190, 54)] + [(190 - 10 * i, 54 + 2 * i) for i in range(1, 11)]
+    samples = [(i / 30, np.array(p, dtype=float)) for i, p in enumerate(points)]
+    path = _safety_route(table, samples, [ball, pack], ball)
+    np.testing.assert_allclose(path, [(170, 50), (190, 54), (110, 70)])
+    assert _safety_route(table, samples, [ball], ball) is None
+    mask[:] = 1
+    assert _safety_route(table, samples, [ball, pack], ball) is None
+
+
+def test_cue_tip_can_touch_white_but_empty_cloth_cannot_replace_it():
+    frame = np.full((80, 80, 3), (30, 145, 40), dtype=np.uint8)
+    origin = np.array([40.0, 40.0])
+    assert not _white_center_visible(frame, origin, 16)
+    cv2.circle(frame, (40, 40), 8, (220, 245, 246), -1)
+    cv2.line(frame, (2, 40), (33, 40), (180, 215, 235), 3)
+    assert _white_center_visible(frame, origin, 16)

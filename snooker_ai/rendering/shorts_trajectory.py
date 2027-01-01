@@ -188,6 +188,17 @@ def _sample(
     return table, samples, setup_frames
 
 
+def _white_center_visible(frame, origin, diameter):
+    """A touching cue tip can merge with the white contour on frame one."""
+    x, y = np.rint(origin).astype(int)
+    radius = max(1, round(diameter * 0.21))
+    patch = frame[y - radius : y + radius + 1, x - radius : x + radius + 1]
+    if patch.size == 0:
+        return False
+    _, sat, value = cv2.split(cv2.cvtColor(patch, cv2.COLOR_BGR2HSV))
+    return np.mean((sat < 90) & (value > 180)) >= 0.8
+
+
 def _lead_in_registered(
     result: AnalysisResult, shot: ShotRecord, table: _Table, trajectory: Trajectory
 ) -> bool:
@@ -225,8 +236,8 @@ def _lead_in_registered(
                 objects = [ball.point for ball in balls if ball.color != "white"]
                 if (
                     vision._near(whites, origin, 0.42 * table.diameter) is None
-                    or vision._near(objects, target, 0.42 * table.diameter) is None
-                ):
+                    and not _white_center_visible(frame, origin, table.diameter)
+                ) or vision._near(objects, target, 0.42 * table.diameter) is None:
                     return False
                 first = False
             if t >= window_end - 0.5 / fps:
@@ -448,6 +459,39 @@ def _simplify(points: list[np.ndarray], tolerance: float) -> list[np.ndarray]:
     return list(cv2.approxPolyDP(path, tolerance, False).reshape(-1, 2))
 
 
+def _safety_route(table, target, layout, ball):
+    """Follow a visible object-ball rebound only as far as its next collision."""
+    d = table.diameter
+    points = [p for _, p in target]
+    if len(points) < 9 or dist(points[0], points[2]) < 0.65 * d:
+        return None
+    others = [b.point for b in layout if b is not ball and b.color != "white"]
+    for i in range(1, len(points)):
+        if dist(points[i - 1], points[i]) > 1.8 * d or target[i][0] - target[i - 1][0] > 0.08:
+            return None
+        if any(dist(points[i], p) < 3 * d for p in table.pockets):
+            return None
+        if any(dist(points[i], p) <= 1.45 * d for p in others):
+            break
+    else:
+        return None
+    if i < 8 or dist(points[0], points[i]) < 4 * d:
+        return None
+    route = _simplify(points[: i + 1], 0.24 * d)
+    if len(route) != 3:
+        return None
+    start, turn, end = route
+    incoming = turn - start
+    if dist(start, turn) < d or incoming @ (end - turn) >= 0:
+        return None
+    # A reversal in open cloth is likely an identity swap, not a rebound.
+    x, y = np.rint(turn + incoming / np.linalg.norm(incoming) * d * 2.5).astype(int)
+    h, w = table.shape
+    if 0 <= x < w and 0 <= y < h and table.mask[y, x]:
+        return None
+    return route
+
+
 def _measure(
     table: _Table,
     samples: list[vision._Sample],
@@ -496,18 +540,21 @@ def _measure(
                 continue
             target = _object_track(samples, ball, layout, contact, diameter)
             endpoint = _pot_endpoint(table, samples, target, ball.color, scored)
-            if endpoint is None:
+            route = [ball.point, endpoint] if endpoint is not None else None
+            if route is None and setup_frames is not None and not scored:
+                route = _safety_route(table, target, layout, ball)
+            if route is None:
                 continue
             # A direct pot travels away from the incoming cue, never back
             # through it. A second collision cannot explain a different pot.
             incoming = point - cue[max(0, impact - 4)][1]
-            if incoming @ (endpoint - ball.point) <= 0:
+            if incoming @ (route[1] - ball.point) <= 0:
                 continue
-            candidates.append((cue, impact, ball, endpoint))
+            candidates.append((cue, impact, ball, route))
     if len(candidates) != 1:
         return None
 
-    cue, impact, ball, endpoint = candidates[0]
+    cue, impact, ball, route = candidates[0]
     freeze = min(shot.cue_strike, cue[0][0]) - 0.09
     still = min(samples, key=lambda frame: abs(frame.t - freeze))
     if (
@@ -537,7 +584,7 @@ def _measure(
     return Trajectory(
         still.t,
         normalized(incoming + outgoing[1:]),
-        normalized([ball.point, endpoint]),
+        normalized(route),
         len(incoming) - 1,
         diameter / (2 * width),
         object_color,

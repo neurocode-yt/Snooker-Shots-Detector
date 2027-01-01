@@ -110,7 +110,7 @@ def path_candidates(store, result, reviews, *, scan=False):
     for row in reviews[:48]:
         shot = shots[row["shot_id"]]
         trace = detect_trajectory(result, shot, live=True)
-        if trace:
+        if trace and len(trace.object_ball) == 2:
             rows.append(path_pick(shot, trace))
         if len(rows) >= 12:
             break
