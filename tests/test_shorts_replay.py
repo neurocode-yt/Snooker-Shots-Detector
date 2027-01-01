@@ -27,6 +27,21 @@ def test_replay_plan_preserves_live_bounds_and_limits_lead_in():
     assert timing.source_inputs("saved-source.mp4")[10:12] == ["-i", "saved-source.mp4"]
 
 
+def test_trajectory_hold_snaps_to_frame_inside_live_setup():
+    shot = ShotRecord(shot_id=1, clip_start=8, cue_strike=11, clip_end=15)
+    original = replay_timing(shot, FPS)
+    held = replay_timing(shot, FPS, freeze_time=10.059)
+
+    assert held.freeze_frame == 51
+    assert held.hold_frames == 35
+    assert held.hold_duration == pytest.approx(1.4)
+    assert held.live_presentation_duration == pytest.approx(original.live_duration + 1.4)
+    assert held.replay_duration == original.replay_duration
+    assert held.source_inputs("saved-source.mp4") == original.source_inputs("saved-source.mp4")
+    assert replay_timing(shot, FPS, freeze_time=11).freeze_frame is None
+    assert replay_timing(shot, FPS, freeze_time=7.99).freeze_frame is None
+
+
 @pytest.mark.parametrize("audio", [False, True], ids=["silent", "soundtrack"])
 @pytest.mark.parametrize("applause", [False, True], ids=["dip", "dissolve"])
 def test_real_replay_preserves_live_action_and_slows_the_replay(tmp_path, audio, applause):

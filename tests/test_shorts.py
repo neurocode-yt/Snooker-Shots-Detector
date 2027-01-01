@@ -2,11 +2,15 @@
 
 import io
 import json
+import subprocess
 import threading
 import time
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
+import cv2
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -28,7 +32,7 @@ from snooker_ai.rendering.shorts import (
     shot_title,
     title_overlay,
 )
-from snooker_ai.types import AnalysisResult, ShotRecord, ShotUpdate, VideoMetadata
+from snooker_ai.types import AnalysisResult, PotStatus, ShotRecord, ShotUpdate, VideoMetadata
 from snooker_ai.utils.ffmpeg import ffprobe_json, find_ffmpeg, run_command
 
 
@@ -311,7 +315,7 @@ def test_api_setup_export_and_download_keep_original_job_intact(saved_shorts, mo
         setup = client.get(base).json()
         assert [s["shot_id"] for s in setup["shots"]] == [1, 3]
         assert set(setup["presets"]) == set(PRESETS)
-        assert setup["defaults"]["presentation"] == "replay_applause"
+        assert setup["defaults"]["presentation"] == "trajectory"
         assert (
             client.post(
                 base, json={"player_names": "Player"}, headers={"Origin": "https://evil.example"}
@@ -341,12 +345,19 @@ def test_api_setup_export_and_download_keep_original_job_intact(saved_shorts, mo
         assert store.get_meta(result.job_id) == parent
 
 
-def test_applause_export_gets_its_own_batch_and_reports_playback_length(saved_shorts, monkeypatch):
+def test_trajectory_export_preserves_applause_batch_and_records_rendered_duration(
+    saved_shorts, monkeypatch
+):
     config, store, result = saved_shorts
-    monkeypatch.setattr("snooker_ai.rendering.shorts.render_short", fake_render)
+
+    def render_with_measured_duration(result, shot, settings, output, config):
+        fake_render(result, shot, settings, output, config)
+        return 3.26 if settings.presentation == "trajectory" else 1.85
+
+    monkeypatch.setattr("snooker_ai.rendering.shorts.render_short", render_with_measured_duration)
     manager = ShortsManager(config, store)
     try:
-        earlier_replay = ShortsSettings(player_names="Player", presentation="replay")
+        earlier_replay = ShortsSettings(player_names="Player", presentation="replay_applause")
         latest = ShortsSettings(player_names="Player")
         previous_id = manager.submit(result.job_id, earlier_replay)["batch_id"]
         previous = wait_batch(manager, result.job_id, previous_id)
@@ -355,10 +366,16 @@ def test_applause_export_gets_its_own_batch_and_reports_playback_length(saved_sh
 
         assert new_id != previous_id
         assert previous["status"] == following["status"] == "completed"
-        assert previous["settings"]["presentation"] == "replay"
-        assert following["settings"]["presentation"] == "replay_applause"
-        assert following["clips"][0]["duration"] == short_duration(result, result.shots[0], latest)
+        assert previous["settings"]["presentation"] == "replay_applause"
+        assert previous["clips"][0]["duration"] == 1.85
+        assert following["settings"]["presentation"] == "trajectory"
+        assert following["clips"][0]["duration"] == 3.26
         assert manager.submit(result.job_id, latest)["batch_id"] == new_id
+        result.shots[0].pot_status = PotStatus.NO_POT
+        store.save_analysis(result)
+        corrected_id = manager.submit(result.job_id, latest)["batch_id"]
+        assert corrected_id != new_id
+        assert wait_batch(manager, result.job_id, corrected_id)["status"] == "completed"
     finally:
         manager.close()
 
@@ -424,3 +441,113 @@ def test_real_ffmpeg_short_and_preview_have_expected_geometry_duration_and_audio
         assert bool(upper_background.getbbox()) is (presentation != "single")
     assert not output.with_suffix(".png").exists()
     assert not output.with_suffix(".replay.png").exists()
+
+
+@pytest.mark.parametrize("trajectory", ["undetected", "cropped", "visible"])
+def test_trajectory_render_inserts_timed_overlay_only_on_live_pass(
+    saved_shorts, monkeypatch, trajectory
+):
+    config, _, result = saved_shorts
+    source = Path(result.source_path)
+    ffmpeg = find_ffmpeg()
+    run_command(
+        [
+            ffmpeg,
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=gray:s=640x360:r=25:d=4,geq=lum='35+N*1.5':cb=128:cr=128",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=4",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-c:a",
+            "aac",
+            str(source),
+        ]
+    )
+    shot = ShotRecord(shot_id=1, clip_start=0.2, cue_strike=1.0, clip_end=2.3)
+    detected = trajectory == "visible"
+    settings = ShortsSettings(player_names="Player", video_zoom=2 if trajectory == "cropped" else 1)
+    output = source.with_name("trajectory.mp4")
+    detected_shots = []
+    arrow_dirs = []
+
+    def detect(_result, shot):
+        detected_shots.append(shot.shot_id)
+        if trajectory == "undetected":
+            return None
+        pocket = (0.92, 0.3) if trajectory == "cropped" else (0.8, 0.3)
+        return SimpleNamespace(
+            freeze_time=0.6,
+            cue=((0.5, 0.5), (0.7, 0.4)),
+            object_ball=((0.7, 0.4), pocket),
+        )
+
+    def write(_trajectory, directory, foreground, frame_count):
+        arrow_dirs.append(directory)
+        assert foreground == geometry((640, 360), settings)
+        assert frame_count == 35
+        for index in range(frame_count):
+            frame = Image.new("RGBA", (1080, 1920))
+            frame.paste((255, 0, 0, 255), (420, 900, 480, 960))
+            frame.save(directory / f"arrow-{index:04d}.png", compress_level=1)
+        return directory / "arrow-%04d.png"
+
+    monkeypatch.setattr("snooker_ai.rendering.shorts_trajectory.detect_trajectory", detect)
+    monkeypatch.setattr("snooker_ai.rendering.shorts_arrows.write_arrow_frames", write)
+    preview_png(result, settings, shot)
+    base_duration = short_duration(result, shot, settings)
+    assert detected_shots == []
+
+    actual = render_short(result, shot, settings, output, config)
+
+    assert detected_shots == [1]
+    assert len(arrow_dirs) == int(detected)
+    assert all(not d.exists() for d in arrow_dirs)
+    assert actual == pytest.approx(base_duration + (1.4 if detected else 0), abs=0.08)
+    assert actual == float(ffprobe_json(output)["format"]["duration"])
+    if not detected:
+        return
+
+    cap = cv2.VideoCapture(str(output))
+    colors = []
+    try:
+        for second in (0.28, 0.6, 1.6, 2.0, 4.3):
+            assert cap.set(cv2.CAP_PROP_POS_MSEC, second * 1000)
+            success, frame = cap.read()
+            assert success
+            colors.append((frame[920, 450].astype(int), frame[1000, 540].astype(int)))
+    finally:
+        cap.release()
+    assert [pixel[2] - pixel[1] > 180 for pixel, _ in colors] == [False, True, True, False, False]
+    np.testing.assert_allclose(colors[1][1], colors[2][1], atol=1)
+    assert colors[0][1][0] < colors[1][1][0] < colors[3][1][0]
+
+    raw = subprocess.check_output(
+        [
+            ffmpeg,
+            "-v",
+            "error",
+            "-i",
+            str(output),
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            "48000",
+            "-f",
+            "s16le",
+            "-",
+        ]
+    )
+    audio = np.frombuffer(raw, dtype="<i2").astype(float)
+    assert np.std(audio[24000:72000]) < 25
+    assert np.std(audio[96000:120000]) > 200

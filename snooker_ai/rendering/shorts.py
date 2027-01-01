@@ -11,8 +11,10 @@ import threading
 import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from pathlib import Path
-from typing import Literal
+from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING, Literal
 
 import cv2
 from PIL import Image, ImageDraw, ImageFont
@@ -29,6 +31,9 @@ from snooker_ai.rendering.shorts_replay import replay_filters, replay_timing
 from snooker_ai.types import AnalysisResult, ExportRequest, JobStatus, ShotRecord
 from snooker_ai.utils.ffmpeg import ffprobe_json, find_ffmpeg, run_command
 from snooker_ai.utils.persistence import atomic_text
+
+if TYPE_CHECKING:
+    from snooker_ai.rendering.shorts_trajectory import Trajectory
 
 WIDTH, HEIGHT = 1080, 1920
 APPLAUSE_PATH = Path(__file__).with_name("assets") / "shorts-applause.flac"
@@ -79,7 +84,7 @@ class ShortsSettings(BaseModel):
     player_id: PlayerId | None = None
     top_text: str = Field(default="", max_length=160)
     bottom_text: str = Field(default="Snooker 2026", max_length=160)
-    presentation: Literal["replay_applause", "replay", "single"] = "replay_applause"
+    presentation: Literal["trajectory", "replay_applause", "replay", "single"] = "trajectory"
     preset: Literal["classic", "snooker", "bright"] = "classic"
     background: str = "#000000"
     name_color: str = "#FFD700"
@@ -273,13 +278,36 @@ def short_duration(result: AnalysisResult, shot: ShotRecord, settings: ShortsSet
     return shot.duration()
 
 
+def _trajectory_visible(trajectory: Trajectory, foreground: tuple[int, int, int, int]) -> bool:
+    width, height, x, y = foreground
+
+    def visible(point: tuple[float, float]) -> bool:
+        return 0 <= x + point[0] * width < WIDTH and 0 <= y + point[1] * height < HEIGHT
+
+    return bool(
+        trajectory.cue
+        and trajectory.object_ball
+        and all(visible(point) for point in trajectory.cue + trajectory.object_ball)
+    )
+
+
 def render_short(
     result: AnalysisResult, shot: ShotRecord, settings: ShortsSettings, output: Path, config: Config
-) -> None:
+) -> float:
+    with ExitStack() as scratch:
+        return _render_short(result, shot, settings, output, config, scratch)
+
+
+def _render_short(
+    result: AnalysisResult,
+    shot: ShotRecord,
+    settings: ShortsSettings,
+    output: Path,
+    config: Config,
+    scratch: ExitStack,
+) -> float:
     ffmpeg = find_ffmpeg()
     fps = output_fps(result)
-    timing = replay_timing(shot, fps) if settings.presentation != "single" else None
-    duration = timing.duration if timing is not None else shot.duration()
     has_audio = result.metadata.has_audio
     overlay = output.with_suffix(".png")
     replay_overlay = output.with_suffix(".replay.png")
@@ -290,6 +318,30 @@ def render_short(
     exporter = Exporter(config)
     codec, _ = exporter._video_codec(ffmpeg)
     temporary = output.with_suffix(".partial.mp4")
+
+    arrow_pattern = None
+    trajectory = None
+    if settings.presentation == "trajectory":
+        from snooker_ai.rendering.shorts_trajectory import detect_trajectory
+
+        trajectory = detect_trajectory(result, shot)
+        if trajectory is not None and not _trajectory_visible(trajectory, foreground):
+            trajectory = None
+    timing = (
+        replay_timing(
+            shot, fps, freeze_time=trajectory.freeze_time if trajectory is not None else None
+        )
+        if settings.presentation != "single"
+        else None
+    )
+    if trajectory is not None and timing is not None and timing.hold_frames:
+        from snooker_ai.rendering.shorts_arrows import write_arrow_frames
+
+        arrow_dir = Path(
+            scratch.enter_context(TemporaryDirectory(prefix="shorts-arrows-", dir=output.parent))
+        )
+        arrow_pattern = write_arrow_frames(trajectory, arrow_dir, foreground, timing.hold_frames)
+    duration = timing.duration if timing is not None else shot.duration()
 
     if timing is not None:
         # Legacy saved metadata can omit the audio flag. Check the file
@@ -321,10 +373,18 @@ def render_short(
                 f"[{stage}base][{index + 2}:v]overlay=0:0:format=auto,format=yuv420p[{stage}]"
             )
         applause_input = None
-        if settings.presentation == "replay_applause":
+        if settings.presentation in {"trajectory", "replay_applause"}:
             applause_input = 4
             inputs.extend(["-stream_loop", "-1", "-i", str(APPLAUSE_PATH)])
-        filters.extend(replay_filters(timing, has_audio=has_audio, applause_input=applause_input))
+        arrow_input = None
+        if arrow_pattern is not None:
+            arrow_input = 5
+            inputs.extend(["-framerate", str(fps), "-i", str(arrow_pattern)])
+        filters.extend(
+            replay_filters(
+                timing, has_audio=has_audio, applause_input=applause_input, arrow_input=arrow_input
+            )
+        )
         graph = ";".join(filters)
         has_audio = has_audio or applause_input is not None
         audio = ["-map", "[a]"] if has_audio else []
@@ -397,9 +457,11 @@ def render_short(
         if has_audio and not any(s.get("codec_type") == "audio" for s in raw.get("streams", [])):
             raise RuntimeError(f"Audio is missing from shot {shot.shot_id}")
         temporary.replace(output)
+        return float(raw.get("format", {}).get("duration") or actual_duration)
     finally:
         overlay.unlink(missing_ok=True)
         replay_overlay.unlink(missing_ok=True)
+        temporary.unlink(missing_ok=True)
 
 
 class ShortsManager:
@@ -544,16 +606,19 @@ class ShortsManager:
                 signature_settings.pop("player_id")
             if settings.presentation == "single":
                 signature_settings.pop("presentation")
-            signature = hashlib.sha256(
-                json.dumps(
+            selected_key = selection_key(result, shots)
+            signature_parts = [1, signature_settings, fingerprint, selected_key]
+            if settings.presentation == "trajectory":
+                # Reviewing a pot or correcting a strike can change the overlay
+                # without changing any trim. Keep earlier batch snapshots sealed.
+                signature_parts.append(
                     [
-                        1,
-                        signature_settings,
-                        fingerprint,
-                        selection_key(result, shots),
-                    ],
-                    sort_keys=True,
-                ).encode()
+                        (shot.cue_strike, shot.pot_status, shot.evidence.get("score_delta"))
+                        for shot in shots
+                    ]
+                )
+            signature = hashlib.sha256(
+                json.dumps(signature_parts, sort_keys=True).encode()
             ).hexdigest()[:16]
             directory = self.directory(job_id, signature)
             directory.mkdir(parents=True, exist_ok=True)
@@ -577,7 +642,7 @@ class ShortsManager:
                     "created_at": time.time(),
                     "settings": saved_settings,
                     "shot_players": {str(s.shot_id): players.assignments.get(s.shot_id) for s in shots},
-                    "selection_key": selection_key(result, shots),
+                    "selection_key": selected_key,
                     "source_fingerprint": fingerprint,
                     "total": len(shots),
                     "clips": [],
@@ -698,14 +763,16 @@ class ShortsManager:
                 self.save(directory, batch)
                 filename = shot_filename(settings, shot.shot_id)
                 path = directory / filename
-                render_short(result, shot, settings, path, self.config)
+                duration = render_short(result, shot, settings, path, self.config)
                 stat = path.stat()
                 batch["clips"].append(
                     {
                         "shot_id": shot.shot_id,
                         "filename": filename,
                         "title": shot_title(settings, shot.shot_id),
-                        "duration": short_duration(result, shot, settings),
+                        "duration": duration
+                        if duration is not None
+                        else short_duration(result, shot, settings),
                         "file_identity": [stat.st_size, stat.st_mtime_ns],
                     }
                 )
