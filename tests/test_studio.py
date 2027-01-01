@@ -83,7 +83,10 @@ def test_project_shorts_do_not_modify_the_saved_selection(studio, tmp_path, monk
 
     renders = []
 
-    def render(result, shot, settings, path, config, *, enhance, report):
+    def render(
+        result, shot, settings, path, config, *, enhance, report, manual_paths, require_paths
+    ):
+        assert require_paths and manual_paths is None
         report["paths"] = True
         assert shot.shot_id == 2 and shot.clip_start == 10.5 and enhance
         renders.append(settings.player_names)
@@ -143,8 +146,18 @@ def test_import_preview_trim_and_render_vertical_clip(studio, tmp_path):
     assert not store.list_jobs()
     shot = edit(opened["shots"][0])
     assert client.post("/export/" + key, json=[shot | {"strike": 3}]).status_code == 400
-    token = client.post("/export/" + key, json=[shot | {"start": 0.2, "end": 1.6}]).json()
+    shot.update(start=0.2, end=1.6)
+    blocked = wait(client, client.post("/export/" + key, json=[shot]).json())
+    assert not blocked["files"]
+    assert blocked["needs_paths"][0]["id"] == shot["shot_id"]
+    shot["paths"] = {
+        "cue": [[0.15, 0.5], [0.4, 0.5], [0.6, 0.7]],
+        "target": [[0.43, 0.5], [0.8, 0.5]],
+        "color": "blue",
+    }
+    token = client.post("/export/" + key, json=[shot]).json()
     state = wait(client, token)
+    assert state["reports"] == [{"paths": True}]
     raw = ffprobe_json(Path(state["folder"]) / state["files"][0])
     video = next(s for s in raw["streams"] if s["codec_type"] == "video")
     assert (video["width"], video["height"]) == (1080, 1920)

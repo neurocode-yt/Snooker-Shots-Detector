@@ -294,6 +294,14 @@ def _trajectory_visible(trajectory: Trajectory, foreground: tuple[int, int, int,
     )
 
 
+class PathsNeeded(ValueError):
+    """The editor must resolve an unverified route before exporting."""
+
+    def __init__(self, message: str, *, draw: bool = True):
+        super().__init__(message)
+        self.draw = draw
+
+
 def render_short(
     result: AnalysisResult,
     shot: ShotRecord,
@@ -303,9 +311,22 @@ def render_short(
     *,
     enhance: bool = False,
     report: dict | None = None,
+    manual_paths: Trajectory | None = None,
+    require_paths: bool = False,
 ) -> float:
     with ExitStack() as scratch:
-        return _render_short(result, shot, settings, output, config, scratch, enhance, report)
+        return _render_short(
+            result,
+            shot,
+            settings,
+            output,
+            config,
+            scratch,
+            enhance,
+            report,
+            manual_paths,
+            require_paths,
+        )
 
 
 def _render_short(
@@ -317,6 +338,8 @@ def _render_short(
     scratch: ExitStack,
     enhance: bool = False,
     report: dict | None = None,
+    manual_paths: Trajectory | None = None,
+    require_paths: bool = False,
 ) -> float:
     ffmpeg = find_ffmpeg()
     fps = output_fps(result)
@@ -337,8 +360,10 @@ def _render_short(
     if live_arrows or settings.presentation == "trajectory":
         from snooker_ai.rendering.shorts_trajectory import detect_trajectory
 
-        trajectory = detect_trajectory(result, shot, live=live_arrows)
+        trajectory = manual_paths or detect_trajectory(result, shot, live=live_arrows)
         if trajectory is not None and not _trajectory_visible(trajectory, foreground):
+            if require_paths:
+                raise PathsNeeded("Zoom out to keep both paths visible.", draw=False)
             trajectory = None
     timing = (
         replay_timing(
@@ -350,6 +375,20 @@ def _render_short(
         if settings.presentation != "single"
         else None
     )
+    if live_arrows and require_paths:
+        if not trajectory:
+            raise PathsNeeded("Draw both paths or choose playback without paths.")
+        if not timing.close_frames:
+            raise PathsNeeded("Leave room before and after the strike.", draw=False)
+        for route in (trajectory.cue, trajectory.object_ball):
+            if (
+                sum(
+                    math.hypot((a[0] - b[0]) * w, (a[1] - b[1]) * h)
+                    for a, b in zip(route, route[1:])
+                )
+                < w * trajectory.ball_radius + 12
+            ):
+                raise PathsNeeded("Draw longer paths for both balls.")
     if trajectory and timing and (timing.close_frames or timing.hold_frames):
         from snooker_ai.rendering.shorts_arrows import write_arrow_frames, write_live_arrow_frames
 
@@ -645,7 +684,7 @@ class ShortsManager:
                     ]
                 )
                 if settings.presentation == "live_trajectory":
-                    signature_parts.append("safety-rebounds-v1")
+                    signature_parts.append("fast-pots-v2")
                     signature_parts.append([shot.evidence.get("pot_confirmation") for shot in shots])
             signature = hashlib.sha256(
                 json.dumps(signature_parts, sort_keys=True).encode()

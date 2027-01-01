@@ -7,6 +7,7 @@ import shutil
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Annotated, Literal
 
 from fastapi import FastAPI, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
@@ -19,12 +20,24 @@ from snooker_ai.best_shots.service import best_shots_for_job, BestShotsBusy
 from snooker_ai.best_shots.shortlist import shorts_exclusion
 from snooker_ai.ingestion.probe import probe_video
 from snooker_ai.jobs.store import JobStore
-from snooker_ai.rendering.shorts import ShortsSettings, render_short, title_overlay
+from snooker_ai.rendering.shorts import ShortsSettings, render_short, title_overlay, PathsNeeded
+from snooker_ai.rendering.shorts_trajectory import Trajectory
 from snooker_ai.types import AnalysisResult, ShotRecord
 from snooker_ai.utils.ffmpeg import find_ffmpeg, run_command
 
 
+Coord = Annotated[float, Field(ge=0, le=1)]
+Route = Annotated[list[tuple[Coord, Coord]], Field(min_length=2, max_length=64)]
+
+
+class Paths(BaseModel):
+    cue: Route
+    target: Route
+    color: Literal["red", "yellow", "green", "brown", "blue", "pink", "black"]
+
+
 class Edit(BaseModel):
+    paths: Paths | None = None
     shot_id: int
     start: float
     end: float
@@ -288,26 +301,56 @@ def create_studio(config, scratch: Path, destination: Path):
             shot = shots[e.shot_id].model_copy(
                 update=dict(clip_start=e.start, clip_end=e.end, cue_strike=e.strike)
             )
-            plan.append((shot, e.settings(), e.enhance, (key, e.model_dump_json())))
+            manual = None
+            if e.paths and e.style == "live_trajectory":
+                manual = Trajectory(
+                    e.start,
+                    tuple(e.paths.cue),
+                    tuple(e.paths.target),
+                    1,
+                    0.007,
+                    e.paths.color,
+                    e.strike,
+                )
+            plan.append((shot, e.settings(), e.enhance, (key, e.model_dump_json()), manual))
         token = uuid.uuid4().hex
         folder = (scratch if draft else destination) / token[:10]
         folder.mkdir(parents=True)
         state = exports[token] = dict(
-            status="rendering", folder=str(folder), total=len(plan), files=[], reports=[]
+            status="rendering",
+            folder=str(folder),
+            total=len(plan),
+            files=[],
+            reports=[],
+            needs_paths=[],
         )
 
         def work():
             try:
-                for shot, settings, enhance, identity in plan:
+                for shot, settings, enhance, identity, manual in plan:
                     state["shot_id"] = shot.shot_id
                     path = folder / f"Shot {shot.shot_id:03d}.mp4"
                     cached, report = rendered_previews.get(identity, (None, {}))
                     if cached and cached.is_file():
                         shutil.copyfile(cached, path)
                     else:
-                        render_short(
-                            result, shot, settings, path, config, enhance=enhance, report=report
-                        )
+                        try:
+                            render_short(
+                                result,
+                                shot,
+                                settings,
+                                path,
+                                config,
+                                enhance=enhance,
+                                report=report,
+                                manual_paths=manual,
+                                require_paths=True,
+                            )
+                        except PathsNeeded as exc:
+                            state["needs_paths"].append(
+                                dict(id=shot.shot_id, message=str(exc), draw=exc.draw)
+                            )
+                            continue
                     if draft:
                         rendered_previews[identity] = path, report
                     state["reports"].append(report)

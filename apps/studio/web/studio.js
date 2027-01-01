@@ -1,6 +1,6 @@
 'use strict';
 const $ = id => document.getElementById(id);
-const video = document.querySelector('#screen video'), canvas = document.querySelector('canvas');
+const video = document.querySelector('#screen video'), canvas = document.querySelector('#screen canvas');
 const fields = ['title','color','footer','zoom','position','enhance','style','start','strike','end'];
 let projects=[], shots=[], picks=[], selected=new Set(), current, data, bestOnly=false;
 let generation=0, manual=false, playback=false, busy=false, toastTimer, overlayTimer, overlayId=0;
@@ -151,6 +151,8 @@ $('players').onchange=()=>{
 $('select').onclick=()=>{manual=true;visible().forEach(s=>selected.add(s.shot_id));drawList();};
 $('clear').onclick=()=>{manual=true;selected.clear();drawList();};
 function focusShot(s,play){
+  $('draw').hidden=false;
+  $('draw').textContent=s.paths?'Edit paths':'Draw paths';
   $('draft').hidden=false;
   current=s;playback=false;video.pause();
   $('return').hidden=true;$('overlay').hidden=false;$('edit').inert=false;
@@ -311,13 +313,28 @@ async function render(edits,draft=false){
           const url='exports/'+token+'/'+i;
           if(!draft||!current||$('studio').hidden)return playExport(token,i,file);
           playback=true;video.src=url;$('overlay').hidden=true;$('return').hidden=false;$('edit').inert=true;
-          $('draft').hidden=true;
+          $('draw').hidden=$('draft').hidden=true;
           $('label').textContent=(draft?'PREVIEW':'FINISHED SHORT')+'　 •　 '+file+note;video.play().catch(()=>{});
         }));
       });
       if(state.status==='failed')throw Error(state.error);
       if(state.status==='done'){
-        if(draft&&current===origin&&ticket===generation)$('outputs').firstElementChild.click();
+        if(state.needs_paths?.length){
+          $('folder').hidden=draft||!state.files.length;
+          $('status').textContent=(draft?'Preview needs paths':state.files.length+' exported · '+state.needs_paths.length+' need paths');
+          for(const item of state.needs_paths){
+            $('outputs').append(button('Shot '+item.id+' · '+item.message,()=>{
+              if(ticket!==generation)return toast('Reopen the original project to edit this shot.');
+              $('progress').hidden=true;
+              manual=true;
+              const shot=shots.find(s=>s.shot_id===item.id);
+              if(current!==shot||playback)focusShot(shot,false);
+              if(item.draw)openBoard();
+              else toast(item.message);
+            }));
+          }
+        }
+        if(draft&&state.files.length&&current===origin&&ticket===generation)$('outputs').firstElementChild.click();
         break;
       }
       await new Promise(resolve=>setTimeout(resolve,900));
@@ -331,6 +348,83 @@ async function render(edits,draft=false){
 $('export').onclick=()=>render(shots.filter(s=>selected.has(s.shot_id)));
 $('one').onclick=()=>render([current]);
 $('draft').onclick=()=>render([current],true);
+const editor=$('path-editor'), board=$('board'), frameTime=$('path-time');
+const ballColors={red:'#ff4242',yellow:'#ffe02c',green:'#54eb8a',brown:'#bf7950',blue:'#409aff',pink:'#ff91cc',black:'#121212'};
+let paths, activePath;
+function openBoard(){
+  manual=true;
+  video.pause();
+  paths=structuredClone(current.paths||{cue:[],target:[],color:'red'});
+  activePath='cue';
+  $('ball-color').value=paths.color;
+  frameTime.min=current.start;
+  frameTime.max=current.end;
+  frameTime.value=current.start;
+  video.currentTime=current.start-offset;
+  editor.showModal();
+  drawBoard();
+}
+function drawBoard(){
+  if(!editor.open)return;
+  $('cue-path').setAttribute('aria-pressed',activePath==='cue');
+  $('target-path').setAttribute('aria-pressed',activePath==='target');
+  $('cue-path').textContent='White · '+paths.cue.length;
+  $('target-path').textContent='Object ball · '+paths.target.length;
+  $('undo-point').disabled=!paths[activePath].length;
+  $('save-path').disabled=paths.cue.length<2||paths.target.length<2;
+  $('path-help').textContent=activePath==='cue'
+    ?'Click the white ball center, contact, then any turns and finish. Switch to Object ball next.'
+    :'Choose the ball color. Click its starting center, any turns, then the pocket or finish.';
+  if(video.readyState<2||video.seeking)return;
+  board.width=video.videoWidth;
+  board.height=video.videoHeight;
+  const ctx=board.getContext('2d'), w=board.width,h=board.height,r=w*.004;
+  ctx.drawImage(video,0,0,w,h);
+  ctx.lineCap=ctx.lineJoin='round';
+  for(const key of ['cue','target']){
+    const color=key==='cue'?'white':ballColors[paths.color];
+    const points=paths[key].map(([x,y])=>[x*w,y*h]);
+    if(!points.length)continue;
+    ctx.beginPath();
+    for(const p of points)ctx.lineTo(...p);
+    if(points.length>1){
+      const [x,y]=points.at(-1),[a,b]=points.at(-2),angle=Math.atan2(y-b,x-a);
+      for(const t of [angle-.45,angle+.45]){
+        ctx.moveTo(x,y);
+        ctx.lineTo(x-5*r*Math.cos(t),y-5*r*Math.sin(t));
+      }
+    }
+    for(const [x,y] of points){ctx.moveTo(x+r,y);ctx.arc(x,y,r,0,2*Math.PI);}
+    ctx.strokeStyle=color===ballColors.black?'white':'black';
+    ctx.lineWidth=1.6*r;ctx.stroke();
+    ctx.strokeStyle=color;ctx.lineWidth=.9*r;ctx.stroke();
+  }
+}
+$('draw').onclick=openBoard;
+video.addEventListener('seeked',drawBoard);
+video.addEventListener('loadeddata',drawBoard);
+frameTime.oninput=()=>{video.currentTime=Number(frameTime.value)-offset;};
+board.onclick=e=>{
+  if(video.readyState<2||video.seeking||paths[activePath].length>=64)return;
+  const rect=board.getBoundingClientRect();
+  paths[activePath].push([(e.clientX-rect.left)/rect.width,(e.clientY-rect.top)/rect.height]);
+  drawBoard();
+};
+for(const key of ['cue','target'])$(key+'-path').onclick=()=>{activePath=key;drawBoard();};
+$('ball-color').onchange=e=>{paths.color=e.target.value;drawBoard();};
+$('undo-point').onclick=()=>{paths[activePath].pop();drawBoard();};
+$('cancel-path').onclick=()=>editor.close();
+function setPaths(value){
+  current.paths=value;
+  $('draw').textContent=value?'Edit paths':'Draw paths';
+  current.style=$('style').value='live_trajectory';
+  editor.close();
+  video.currentTime=current.start-offset;
+  preview();
+  toast('Use Preview Short with effects to see the rendered paths.');
+}
+$('save-path').onclick=()=>setPaths(paths);
+$('auto-path').onclick=()=>setPaths(null);
 window.addEventListener('pagehide',e=>{if(!e.persisted)navigator.sendBeacon('close');});
 library().then(()=>{
   const id=new URLSearchParams(location.search).get('project');

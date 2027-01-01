@@ -31,7 +31,7 @@
 <section id="monitor"><small id="label">SOURCE PREVIEW　 •　 9:16</small>
 <div id="screen"><canvas width="270" height="480"></canvas><video playsinline preload="auto"></video><img alt="" id="overlay"></div>
 <div class="transport"><button id="play">▶ Play</button><input id="seek" type="range" step=".01" aria-label="Playhead"><output id="time"></output></div>
-<button id="draft">Preview Short with effects</button>
+<div class="row"><button id="draw">Draw paths</button><button id="draft">Preview Short with effects</button></div>
 <button id="return" hidden>← Back to edit</button></section>
 <aside id="edit">
 <h2 id="heading"></h2><p>Changes apply to this shot</p>
@@ -50,4 +50,14 @@
 </aside></main>
 <section id="progress" hidden><div class="row"><strong id="status"></strong><span class="spacer"></span><button id="folder">Open folder</button><button id="close">×</button></div><div id="outputs"></div></section>
 <div id="toast" hidden role="status"></div><div id="drop" hidden>Drop your clip to edit</div>
-</body></html>
+<dialog id="path-editor" aria-labelledby="path-title">
+<div class="row"><strong id="path-title">Draw paths</strong><span class="spacer"></span>
+<button id="cue-path">White</button><button id="target-path">Object ball</button>
+<select id="ball-color" aria-label="Object ball color"><option>red</option><option>yellow</option><option>green</option><option>brown</option><option>blue</option><option>pink</option><option>black</option></select>
+<button id="undo-point">Undo point</button></div>
+<p id="path-help"></p>
+<canvas id="board"></canvas>
+<input type="range" aria-label="Inspect shot frame" id="path-time" step="0.01">
+<div class="row"><button id="auto-path">Use automatic tracking</button><span class="spacer"></span>
+<button id="cancel-path">Cancel</button><button id="save-path" class="primary">Save paths</button></div>
+</dialog></body></html>
