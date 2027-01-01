@@ -35,8 +35,9 @@
 <button id="return" hidden>← Back to edit</button></section>
 <aside id="edit">
 <h2 id="heading"></h2><p>Changes apply to this shot</p>
-<div class="row"><label>Headline<input id="title" maxlength="160"></label><input type="color" id="color" aria-label="Title color"></div>
-<label>Footer<input id="footer" maxlength="160"></label>
+<div class="row"><label>Title<textarea id="title" rows="2" maxlength="160" placeholder="Press Enter for a new line"></textarea></label><input type="color" id="color" aria-label="Title color"></div>
+<label class="check"><input id="show_shot_number" type="checkbox"> Show shot number on video</label>
+<label>Footer<input id="footer" maxlength="160" placeholder="Leave blank to hide"></label>
 <h3>Framing</h3>
 <label>Zoom <output id="scale"></output><input id="zoom" type="range" min=".5" max="2" step=".01"></label>
 <label>Vertical position<input id="position" type="range" min="0" max="1" step=".01"></label>

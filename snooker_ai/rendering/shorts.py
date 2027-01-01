@@ -83,6 +83,7 @@ class ShortsSettings(BaseModel):
     shot_names: dict[int, str] = Field(default_factory=dict)
     player_id: PlayerId | None = None
     top_text: str = Field(default="", max_length=160)
+    show_shot_number: bool = True
     bottom_text: str = Field(default="Snooker 2026", max_length=160)
     # Saved "trajectory" batches still use the original freeze-and-draw effect.
     presentation: Literal[
@@ -107,7 +108,12 @@ class ShortsSettings(BaseModel):
             raise ValueError("Enter the player name or match names")
         return value
 
-    @field_validator("top_text", "bottom_text")
+    @field_validator("top_text")
+    @classmethod
+    def clean_title(cls, value: str) -> str:
+        return "\n".join(cls.clean_overlay_text(line) for line in value.splitlines()).strip()
+
+    @field_validator("bottom_text")
     @classmethod
     def clean_overlay_text(cls, value: str) -> str:
         value = " ".join(value.split())
@@ -173,28 +179,40 @@ def title_overlay(settings: ShortsSettings, shot_id: int, *, replay: bool = Fals
     min_size = 8 if not (settings.top_text or settings.bottom_text) else 1
 
     def fit(text, size, color):
-        font = _font(size)
-        bounds = draw.textbbox((0, 0), text, font=font, stroke_width=4)
-        while bounds[2] > WIDTH - 96 and size > min_size:
-            size -= 1
+        while True:
             font = _font(size)
-            bounds = draw.textbbox((0, 0), text, font=font, stroke_width=4)
+            bounds = draw.textbbox((0, 0), text, font=font, stroke_width=4, align="center")
+            if size <= min_size or (bounds[2] <= WIDTH - 96 and bounds[3] - bounds[1] <= 360):
+                break
+            size -= 1
         return text, font, bounds, color
 
     def centered(line, top):
         text, font, bounds, color = line
         x = (WIDTH - (bounds[2] - bounds[0])) // 2 - bounds[0]
-        draw.text((x + 3, top - bounds[1] + 3), text, font=font, fill="#00000099", stroke_width=4)
         draw.text(
-            (x, top - bounds[1]), text, font=font, fill=color, stroke_width=4, stroke_fill="#000000"
+            (x + 3, top - bounds[1] + 3),
+            text,
+            font=font,
+            fill="#00000099",
+            stroke_width=4,
+            align="center",
+        )
+        draw.text(
+            (x, top - bounds[1]),
+            text,
+            font=font,
+            fill=color,
+            stroke_width=4,
+            stroke_fill="#000000",
+            align="center",
         )
         return bounds[3] - bounds[1]
 
     header = settings.top_text or settings.shot_names.get(shot_id, settings.player_names)
-    top_lines = [
-        fit(header, settings.name_size, settings.name_color),
-        fit(f"Shot {shot_id:02d}", settings.shot_size, settings.shot_color),
-    ]
+    top_lines = [fit(header, settings.name_size, settings.name_color)]
+    if settings.show_shot_number:
+        top_lines.append(fit(f"Shot {shot_id:02d}", settings.shot_size, settings.shot_color))
     if replay:
         top_lines.append(fit("REPLAY", min(50, settings.shot_size), settings.shot_color))
     y = settings.title_y

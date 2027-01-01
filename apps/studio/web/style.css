@@ -1,7 +1,8 @@
 *{box-sizing:border-box}
 :root{color-scheme:dark;--lime:#c6fa73;--edge:#303536;--panel:#171a1c;--muted:#a3aeaf;font:14px "Segoe UI",sans-serif;background:#101214;color:#f6f6f3;accent-color:var(--lime)}
 body,h1,h2,h3,p{margin:0}
-button,select,input{font:inherit;border-radius:9px;border:1px solid var(--edge);background:#212628;color:inherit;min-width:0;padding:10px 13px}
+button,select,input,textarea{font:inherit;border-radius:9px;border:1px solid var(--edge);background:#212628;color:inherit;min-width:0;padding:10px 13px}
+textarea{display:block;width:100%;resize:vertical;line-height:1.4;min-height:60px;margin-top:6px;background:#101315;color:white}
 button{font-weight:600;cursor:pointer;transition:.15s}
 button:hover{background:#31383a;border-color:#667172}
 button:disabled{opacity:.48;cursor:default}

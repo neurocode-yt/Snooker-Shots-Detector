@@ -43,6 +43,7 @@ class Edit(BaseModel):
     end: float
     strike: float
     title: str = Field(max_length=160)
+    show_shot_number: bool = False
     footer: str = Field(max_length=160)
     color: str
     zoom: float
@@ -53,6 +54,8 @@ class Edit(BaseModel):
     def settings(self):
         return ShortsSettings(
             player_names=self.title.strip() or "Snooker",
+            top_text=self.title,
+            show_shot_number=self.show_shot_number,
             bottom_text=self.footer,
             name_color=self.color,
             video_zoom=self.zoom,

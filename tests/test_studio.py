@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from apps.studio.server import create_studio
+from apps.studio.server import Edit, create_studio
 from apps.studio.candidates import combine, review_candidates
 from snooker_ai.jobs.store import JobStore
 from snooker_ai.types import AnalysisResult, ShotRecord, VideoMetadata
@@ -41,6 +41,20 @@ def edit(shot):
         style="live_trajectory",
         enhance=True,
     )
+
+
+def test_desktop_title_and_optional_number(studio):
+    client, _ = studio
+    shot = edit(dict(shot_id=2, start=0, strike=1, end=3))
+    shot.update(title="Club Final\r\n  Judd Trump", footer="My channel")
+    settings = Edit(**shot).settings()
+    assert settings.top_text == "Club Final\nJudd Trump"
+    assert settings.bottom_text == "My channel"
+    assert not settings.show_shot_number
+    preview = client.post("/titles", json=shot).content
+    assert preview.startswith(b"\x89PNG")
+    for change in ({"show_shot_number": True}, {"title": "Club Final Judd Trump"}, {"footer": ""}):
+        assert client.post("/titles", json=shot | change).content != preview
 
 
 def test_project_shorts_do_not_modify_the_saved_selection(studio, tmp_path, monkeypatch):

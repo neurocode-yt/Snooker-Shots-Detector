@@ -53,6 +53,19 @@ def test_custom_header_changes_the_overlay_and_keeps_shot_identity():
     assert overlay.tobytes() != title_overlay(settings, 4).tobytes()
 
 
+@pytest.mark.parametrize("replay", [False, True])
+def test_number_toggle_keeps_multiline_title_and_file_identity(replay):
+    settings = ShortsSettings(
+        player_names="Match", top_text="Final\nBlue", show_shot_number=False, bottom_text=""
+    )
+    image = title_overlay(settings, 3, replay=replay)
+    assert image.tobytes() == title_overlay(settings, 4, replay=replay).tobytes()
+    numbered = settings.model_copy(update={"show_shot_number": True})
+    assert image.tobytes() != title_overlay(numbered, 3, replay=replay).tobytes()
+    assert shot_filename(settings, 3) == "Match - Shot 03.mp4"
+    assert image.getbbox()[3] > settings.title_y + settings.name_size
+
+
 def test_long_footer_fits_the_canvas():
     footer = "W" * 160
     settings = ShortsSettings(player_names="Match", bottom_text=footer)

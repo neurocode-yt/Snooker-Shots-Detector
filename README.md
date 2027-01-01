@@ -26,8 +26,12 @@ Keep the repository in place or rerun the installer after moving it.
   cue contact and click **Set here** under **Strike**. Adjust the start and end
   the same way. Imported clips initially use a two-second lead-in or half
   the duration for shorter footage. One imported clip makes one Short.
+* Press Enter in **Title** for another centered line. **Show shot number on video**
+  is off by default in the desktop app. Change **Footer** or clear it to hide it.
+  **Copy style to selected shots** copies the footer and number setting while
+  keeping each title separate. File names still include the shot number.
 * The source preview shows framing and titles. Set zoom, vertical position,
-  color, headline, footer, enhancement and replay style. Check the finished
+  color, enhancement and replay style. Check the finished
   result with **Preview Short with effects** for tracking, final sharpening,
   replay and audio. This creates a temporary MP4. Exporting without further
   edits reuses it. With ball paths enabled, the desktop app skips shots

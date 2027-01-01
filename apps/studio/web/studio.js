@@ -1,7 +1,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const video = document.querySelector('#screen video'), canvas = document.querySelector('#screen canvas');
-const fields = ['title','color','footer','zoom','position','enhance','style','start','strike','end'];
+const fields = ['title','color','footer','show_shot_number','zoom','position','enhance','style','start','strike','end'];
 let projects=[], shots=[], picks=[], selected=new Set(), current, data, bestOnly=false;
 let generation=0, manual=false, playback=false, busy=false, toastTimer, overlayTimer, overlayId=0;
 let offset=0, proxyEnd=0;
@@ -81,7 +81,7 @@ async function openSource(item){
     if(ticket!==generation)return;
     data=result; picks=[]; manual=false;bestOnly=false;
     shots=data.shots.map(s=>({...s,title:player(s)||'Snooker',footer:'Snooker 2026',color:'#ffd700',
-      zoom:1,position:.5,style:'live_trajectory',enhance:false}));
+      show_shot_number:false,zoom:1,position:.5,style:'live_trajectory',enhance:false}));
     selected=new Set(local?[1]:[]);
     $('players').replaceChildren(new Option('All players',''),...data.players.map(p=>new Option(p.name,p.id)));
     $('filters').hidden=local;$('players').hidden=!data.players.length;
@@ -158,7 +158,7 @@ function focusShot(s,play){
   $('return').hidden=true;$('overlay').hidden=false;$('edit').inert=false;
   $('heading').textContent='Shot '+String(s.shot_id).padStart(2,'0');
   $('label').textContent='SOURCE PREVIEW　 •　 9:16';
-  for(const k of fields) $(k)[k==='enhance'?'checked':'value']=typeof s[k]==='number'?Number(s[k].toFixed(3)):s[k];
+  for(const k of fields) $(k)[$(k).type==='checkbox'?'checked':'value']=typeof s[k]==='number'?Number(s[k].toFixed(3)):s[k];
   const proxy=!data.local && s.end-s.start<=176;
   offset=proxy?Math.max(0,s.start-1):0;
   proxyEnd=proxy?Math.min(data.duration,s.end+1):data.duration;
@@ -245,7 +245,7 @@ for(const k of fields) $(k).oninput=()=>{
 };
 $('apply').onclick=()=>{
   for(const s of shots)if(selected.has(s.shot_id))
-    for(const k of ['color','footer','zoom','position','enhance','style'])s[k]=current[k];
+    for(const k of ['color','footer','show_shot_number','zoom','position','enhance','style'])s[k]=current[k];
   toast('Style copied. Titles and timing kept separately.');
 };
 $('return').onclick=()=>focusShot(current,false);
