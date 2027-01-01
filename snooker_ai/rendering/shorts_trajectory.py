@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 from math import dist
 
@@ -25,6 +26,8 @@ class Trajectory:
     object_ball: tuple[Point, ...]
     contact_index: int
     ball_radius: float
+    object_color: str = "yellow"
+    strike_time: float | None = None
 
 
 @dataclass(frozen=True)
@@ -77,10 +80,16 @@ def _table(frame: np.ndarray) -> _Table | None:
     )
 
 
-def _observations(frame: np.ndarray, table: _Table) -> list[vision._Ball] | None:
-    # A camera cut or pan invalidates the mapping back to the frozen image.
+def _rail_alignment(frame: np.ndarray, table: _Table) -> float:
+    if frame.shape[:2] != table.shape:
+        return 0.0
     delta = cv2.absdiff(frame[table.rail_pixels], table.rail_values)
-    if np.mean(delta.max(axis=1) > 38) > 0.29:
+    return float(np.mean(delta.max(axis=1) <= 38))
+
+
+def _observations(frame: np.ndarray, table: _Table) -> list[vision._Ball] | None:
+    # A camera cut or pan invalidates the mapping back to the reference image.
+    if _rail_alignment(frame, table) < 0.71:
         return None
     hue, sat, light = table.cloth
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
@@ -129,16 +138,26 @@ def _observations(frame: np.ndarray, table: _Table) -> list[vision._Ball] | None
     return balls
 
 
-def _sample(result: AnalysisResult, shot: ShotRecord) -> tuple[_Table | None, list[vision._Sample]]:
+def _source_frame(frame: np.ndarray) -> np.ndarray:
+    h, w = frame.shape[:2]
+    if w <= 960:
+        return frame
+    return cv2.resize(frame, (960, round(960 * h / w)), interpolation=cv2.INTER_AREA)
+
+
+def _sample(
+    result: AnalysisResult, shot: ShotRecord, *, live: bool
+) -> tuple[_Table | None, list[vision._Sample], list[np.ndarray]]:
     start = max(shot.clip_start, shot.cue_strike - 0.85)
     end = min(shot.clip_end, shot.cue_strike + 12)
     cap = open_capture(result.source_path, prefer_hwaccel=False)
     samples = []
+    setup_frames = []
     table = None
     try:
         fps = cap.get(cv2.CAP_PROP_FPS)
         if not 15 <= fps <= 240 or not cap.set(cv2.CAP_PROP_POS_MSEC, start * 1000):
-            return None, []
+            return None, [], []
         for index in range(int((end - start) * fps) + 2):
             check_pause()
             if not cap.grab():
@@ -153,22 +172,132 @@ def _sample(result: AnalysisResult, shot: ShotRecord) -> tuple[_Table | None, li
             ok, frame = cap.retrieve()
             if not ok:
                 break
-            h, w = frame.shape[:2]
-            if w > 960:
-                frame = cv2.resize(frame, (960, round(960 * h / w)), interpolation=cv2.INTER_AREA)
+            frame = _source_frame(frame)
             if table is None:
                 table = _table(frame)
                 if table is None:
                     break
-            if frame.shape[:2] != table.shape:
-                break
             balls = _observations(frame, table)
             if balls is None:
                 break
             samples.append(vision._Sample(t, balls))
+            if live and t < shot.cue_strike - 0.37:
+                setup_frames.append(frame)
     finally:
         cap.release()
-    return table, samples
+    return table, samples, setup_frames
+
+
+def _lead_in_registered(
+    result: AnalysisResult, shot: ShotRecord, table: _Table, trajectory: Trajectory
+) -> bool:
+    """Verify the first visible layout and reject any earlier camera change."""
+    cap = open_capture(result.source_path, prefer_hwaccel=False)
+    try:
+        fps = cap.get(cv2.CAP_PROP_FPS)
+        if not 15 <= fps <= 240 or not cap.set(cv2.CAP_PROP_POS_MSEC, shot.clip_start * 1000):
+            return False
+        window_end = max(shot.clip_start, shot.cue_strike - 0.75)
+        first = True
+        for index in range(int((window_end - shot.clip_start) * fps) + 2):
+            check_pause()
+            if not cap.grab():
+                return False
+            t = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
+            if t <= 0:
+                t = shot.clip_start + index / fps
+            if first and abs(t - shot.clip_start) > 1.5 / fps:
+                return False
+            ok, frame = cap.retrieve()
+            if not ok:
+                return False
+            frame = _source_frame(frame)
+            if _rail_alignment(frame, table) < 0.73:
+                return False
+            if first:
+                balls = _observations(frame, table)
+                if balls is None:
+                    return False
+                height, width = table.shape
+                origin = np.asarray(trajectory.cue[0]) * (width, height)
+                target = np.asarray(trajectory.object_ball[0]) * (width, height)
+                whites = [ball.point for ball in balls if ball.color == "white"]
+                objects = [ball.point for ball in balls if ball.color != "white"]
+                if (
+                    vision._near(whites, origin, 0.42 * table.diameter) is None
+                    or vision._near(objects, target, 0.42 * table.diameter) is None
+                ):
+                    return False
+                first = False
+            if t >= window_end - 0.5 / fps:
+                return True
+        return False
+    finally:
+        cap.release()
+
+
+def _patch_color(frame: np.ndarray, point: np.ndarray, table: _Table) -> str | None:
+    """Classify a resting ball from its center pixels, away from the cloth edge."""
+    x, y = point.round().astype(int)
+    radius = max(1, round(table.diameter * 0.18))
+    patch = frame[y - radius : y + radius + 1, x - radius : x + radius + 1]
+    if patch.size == 0:
+        return None
+    hue, saturation, value = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV).reshape(-1, 3).T
+    cloth_hue, _, cloth_light = table.cloth
+    bright = value >= 158
+    red_family = (hue >= 164) | (hue <= 8)
+    black = value < min(71, cloth_light * 0.38)
+    pink = ((hue >= 137) | (hue <= 5)) & (saturation >= 65) & (saturation < 219) & bright
+    red = red_family & (saturation >= 186) & (value >= 64) & ~pink
+    yellow = (21 <= hue) & (hue <= 42) & (saturation >= 100) & (value >= 132)
+    brown = (hue >= 8) & (hue <= 28) & (saturation >= 95) & (value >= 63) & (value < 174) & ~yellow
+    # The broadcast green can look teal under table lights. Leave a gap
+    # near cyan so compression noise can't turn it into a blue vote.
+    blue = (95 <= hue) & (hue <= 134) & (saturation >= 88) & (value >= 67)
+    green = (
+        (43 <= hue)
+        & (hue < 91)
+        & (saturation >= 65)
+        & (value >= 60)
+        & ~black
+        & ((np.abs(hue.astype(float) - cloth_hue) >= 8) | (value < cloth_light * 0.68))
+    )
+    fractions = sorted(
+        (
+            (float(mask.mean()), color)
+            for color, mask in (
+                ("red", red),
+                ("yellow", yellow),
+                ("green", green),
+                ("brown", brown),
+                ("blue", blue),
+                ("pink", pink),
+                ("black", black),
+            )
+        ),
+        reverse=True,
+    )
+    count, color = fractions[0]
+    return (
+        color
+        if count >= (0.53 if color == "black" else 0.41) and count - fractions[1][0] >= 0.12
+        else None
+    )
+
+
+def _object_color(
+    frames: list[np.ndarray], ball: vision._Ball, table: _Table, shot: ShotRecord
+) -> str | None:
+    votes = Counter(_patch_color(frame, ball.point, table) for frame in frames)
+    votes.pop(None, None)
+    if not votes:
+        return None
+    ((color, count),) = votes.most_common(1)
+    expected = vision._scoring_color(shot)
+    if count < max(3, 0.55 * len(frames)) or (expected is not None and expected != color):
+        return None
+    return color
 
 
 def _layout(samples: list[vision._Sample], diameter: float) -> list[vision._Ball]:
@@ -319,7 +448,13 @@ def _simplify(points: list[np.ndarray], tolerance: float) -> list[np.ndarray]:
     return list(cv2.approxPolyDP(path, tolerance, False).reshape(-1, 2))
 
 
-def _measure(table: _Table, samples: list[vision._Sample], shot: ShotRecord) -> Trajectory | None:
+def _measure(
+    table: _Table,
+    samples: list[vision._Sample],
+    shot: ShotRecord,
+    *,
+    setup_frames: list[np.ndarray] | None,
+) -> Trajectory | None:
     diameter = table.diameter
     setup = [frame for frame in samples if frame.t < shot.cue_strike - 0.37]
     if len(setup) < 4 or samples[-1].t < shot.clip_end - 0.15:
@@ -388,16 +523,49 @@ def _measure(table: _Table, samples: list[vision._Sample], shot: ShotRecord) -> 
     def normalized(points: list[np.ndarray]) -> tuple[Point, ...]:
         return tuple((float(x / width), float(y / height)) for x, y in points)
 
+    object_color = "yellow"
+    strike_time = None
+    if setup_frames is not None:
+        color = _object_color(setup_frames, ball, table, shot)
+        if color is None:
+            return None
+        object_color = color
+        strike_time = _strike_time(cue[: impact + 1], shot.clip_start)
+        if strike_time is None:
+            return None
+
     return Trajectory(
         still.t,
         normalized(incoming + outgoing[1:]),
         normalized([ball.point, endpoint]),
         len(incoming) - 1,
         diameter / (2 * width),
+        object_color,
+        strike_time,
     )
 
 
-def detect_trajectory(result: AnalysisResult, shot: ShotRecord) -> Trajectory | None:
+def _strike_time(cue: list[tuple[float, np.ndarray]], clip_start: float) -> float | None:
+    """Estimate when the white left rest, using the first measured steps."""
+    t_rest, origin = cue[0]
+    first_t, first = cue[1]
+    lead = first - origin
+    distance = float(np.linalg.norm(lead))
+    if distance <= 0 or first_t - t_rest > 0.12:
+        return None
+    direction = lead / distance
+    speeds = [
+        float((pos - prev) @ direction) / (t - prev_t)
+        for (prev_t, prev), (t, pos) in zip(cue[1:4], cue[2:5])
+        if 0 < t - prev_t <= 0.10 and (pos - prev) @ direction > 0
+    ]
+    onset = first_t - distance / float(np.median(speeds)) if speeds else t_rest
+    return min(first_t, max(clip_start, t_rest - 0.04, onset))
+
+
+def detect_trajectory(
+    result: AnalysisResult, shot: ShotRecord, *, live: bool = False
+) -> Trajectory | None:
     if shot.pot_status in (PotStatus.NO_POT, PotStatus.FOUL) or shot.possible_replay:
         return None
     if not shot.clip_start + 0.5 <= shot.cue_strike <= shot.clip_end - 0.4:
@@ -405,10 +573,17 @@ def detect_trajectory(result: AnalysisResult, shot: ShotRecord) -> Trajectory | 
     if shot.clip_end - shot.cue_strike > 12:
         return None
     try:
-        table, samples = _sample(result, shot)
+        table, samples, frames = _sample(result, shot, live=live)
         if table is None or len(samples) < 12:
             return None
-        return _measure(table, samples, shot)
+        trajectory = _measure(table, samples, shot, setup_frames=frames if live else None)
+        if (
+            live
+            and trajectory is not None
+            and not _lead_in_registered(result, shot, table, trajectory)
+        ):
+            return None
+        return trajectory
     except (cv2.error, np.linalg.LinAlgError):
         # An unusable camera calibration must not prevent the normal replay.
         return None

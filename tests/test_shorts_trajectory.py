@@ -11,10 +11,20 @@ from snooker_ai.types import AnalysisResult, PotStatus, ShotRecord, VideoMetadat
 
 
 def _stroke(path: Path, case: str) -> AnalysisResult:
+    hold = 12 if case == "early_cut" else 0
     writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), 25, (800, 450))
+    target_color = {
+        "blue": (205, 90, 30),
+        "green": (75, 87, 7),
+        "yellow": (15, 207, 230),
+        "brown": (23, 65, 129),
+        "pink": (162, 115, 254),
+        "black": (10, 15, 9),
+    }.get(case, (0, 0, 205))
     assert writer.isOpened()
     try:
-        for i in range(75):
+        for index in range(75 + hold):
+            i = max(0, index - hold)
             frame = np.full((450, 800, 3), 25, dtype=np.uint8)
             cv2.rectangle(frame, (90, 70), (710, 380), (35, 155, 32), -1)
             cue = np.array([215.0, 220.0])
@@ -37,8 +47,8 @@ def _stroke(path: Path, case: str) -> AnalysisResult:
             else:
                 visible = i < 51
             if visible:
-                cv2.circle(frame, tuple(target.astype(int)), 5, (0, 0, 205), -1, cv2.LINE_AA)
-            if case == "cut" and i > 41:
+                cv2.circle(frame, tuple(target.astype(int)), 5, target_color, -1, cv2.LINE_AA)
+            if (case == "cut" and i > 41) or (case == "early_cut" and 1 < index < 5):
                 frame[:] = 30
             writer.write(frame)
     finally:
@@ -46,9 +56,13 @@ def _stroke(path: Path, case: str) -> AnalysisResult:
     return AnalysisResult(
         job_id="source",
         source_path=str(path),
-        metadata=VideoMetadata(path=str(path), width=800, height=450, fps=25, duration=3),
+        metadata=VideoMetadata(
+            path=str(path), width=800, height=450, fps=25, duration=3 + hold / 25
+        ),
         # The saved strike is late. The white actually starts moving at 0.64 s.
-        shots=[ShotRecord(shot_id=1, clip_start=0, cue_strike=0.75, clip_end=3)],
+        shots=[
+            ShotRecord(shot_id=1, clip_start=0, cue_strike=0.75 + hold / 25, clip_end=3 + hold / 25)
+        ],
     )
 
 
@@ -77,3 +91,36 @@ def test_does_not_draw_an_unconfirmed_path_even_with_a_score_change(tmp_path, ca
     shot = result.shots[0]
     shot.evidence["score_delta"] = 1
     assert detect_trajectory(result, shot) is None
+
+
+@pytest.mark.parametrize("color", ["red", "yellow", "green", "brown", "blue", "pink", "black"])
+def test_live_paths_identify_the_observed_color_and_launch(tmp_path, color):
+    result = _stroke(tmp_path / "shot.avi", color)
+    shot = result.shots[0]
+
+    trace = detect_trajectory(result, shot, live=True)
+
+    assert trace is not None
+    assert trace.object_color == color
+    # The synthetic white starts moving after frame 15 at 25 fps, delayed from
+    # the old freeze and earlier than the saved cue-strike annotation.
+    assert trace.strike_time == pytest.approx(0.60, abs=0.045)
+    assert trace.freeze_time < trace.strike_time < shot.cue_strike
+
+
+def test_live_rejects_a_camera_cut_during_the_lead_in_and_legacy_can_freeze(tmp_path):
+    result = _stroke(tmp_path / "shot.avi", "early_cut")
+    shot = result.shots[0]
+
+    assert detect_trajectory(result, shot) is not None
+    assert detect_trajectory(result, shot, live=True) is None
+
+
+def test_live_does_not_show_a_ball_whose_color_conflicts_with_the_score(tmp_path):
+    result = _stroke(tmp_path / "shot.avi", "pot")
+    shot = result.shots[0]
+    shot.pot_status = PotStatus.POT
+    shot.evidence["pot_confirmation"] = {"points": 5, "confidence": 0.94}
+
+    assert detect_trajectory(result, shot) is not None
+    assert detect_trajectory(result, shot, live=True) is None
