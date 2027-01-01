@@ -2,6 +2,7 @@ import subprocess
 
 import numpy as np
 import pytest
+from PIL import Image
 
 from snooker_ai.rendering.shorts_replay import replay_filters, replay_timing
 from snooker_ai.types import ShotRecord
@@ -40,6 +41,138 @@ def test_trajectory_hold_snaps_to_frame_inside_live_setup():
     assert held.source_inputs("saved-source.mp4") == original.source_inputs("saved-source.mp4")
     assert replay_timing(shot, FPS, freeze_time=11).freeze_frame is None
     assert replay_timing(shot, FPS, freeze_time=7.99).freeze_frame is None
+
+
+def test_live_trajectory_does_not_extend_the_shot_and_needs_room_to_close():
+    shot = ShotRecord(shot_id=1, clip_start=8, cue_strike=11, clip_end=15)
+    original = replay_timing(shot, FPS)
+    live = replay_timing(shot, FPS, strike_time=11.001)
+
+    assert live.strike_frame == 76
+    assert live.close_frames == 8
+    assert live.freeze_frame is None
+    assert live.live_frames == 175
+    assert live.duration == original.duration
+    assert live.source_inputs("saved-source.mp4") == original.source_inputs("saved-source.mp4")
+    assert replay_timing(shot, FPS, strike_time=14.94).close_frames == 0
+    assert replay_timing(shot, FPS, strike_time=8).close_frames == 0
+
+
+@pytest.mark.parametrize("frame_rate", ["25", "30000/1001"])
+def test_live_trajectory_holds_sparse_overlay_frames_and_clears_before_dissolve(
+    tmp_path, frame_rate
+):
+    ffmpeg = find_ffmpeg()
+    fps = 25 if frame_rate == "25" else 30000 / 1001
+    source = tmp_path / "ramps.mp4"
+    run_command(
+        [
+            ffmpeg,
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=gray:s={WIDTH}x{HEIGHT}:r={frame_rate}:d=3,geq=lum='35+N*1.5':cb=128:cr=128",
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency=440:sample_rate={SAMPLE_RATE}:duration=3",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-c:a",
+            "aac",
+            str(source),
+        ]
+    )
+    applause = tmp_path / "applause.wav"
+    run_command(
+        [
+            ffmpeg,
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency=880:sample_rate={SAMPLE_RATE}:duration=3",
+            str(applause),
+        ]
+    )
+    shot = ShotRecord(shot_id=1, clip_start=0.16, cue_strike=0.987, clip_end=2.24)
+    timing = replay_timing(shot, fps, strike_time=0.987)
+    pattern = tmp_path / "arrows-%04d.png"
+    kinds = [(255, 0, 0, 255), (0, 255, 0, 255)]
+    kinds += [(0, 0, 255, 255)] * (timing.close_frames - 1) + [(0, 0, 0, 0)]
+    for index, color in enumerate(kinds):
+        arrow = Image.new("RGBA", (WIDTH, HEIGHT))
+        arrow.paste(color, (0, 0, 40, 40))
+        arrow.save(str(pattern) % index)
+
+    graph = ";".join(
+        [
+            f"[0:v:0]fps={fps}[live]",
+            f"[1:v:0]fps={fps}[replay]",
+            *replay_filters(timing, has_audio=True, applause_input=2, arrow_input=3),
+        ]
+    )
+    output = tmp_path / "short.mp4"
+    run_command(
+        [
+            ffmpeg,
+            "-v",
+            "error",
+            *timing.source_inputs(source),
+            "-i",
+            str(applause),
+            "-framerate",
+            str(fps),
+            "-i",
+            str(pattern),
+            "-filter_complex_threads",
+            "2",
+            "-filter_complex",
+            graph,
+            "-map",
+            "[v]",
+            "-map",
+            "[a]",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-c:a",
+            "aac",
+            str(output),
+        ]
+    )
+    raw_video = subprocess.check_output(
+        [ffmpeg, "-v", "error", "-i", str(output), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+    )
+    frames = np.frombuffer(raw_video, dtype=np.uint8).reshape(-1, HEIGHT, WIDTH, 3).astype(int)
+    marker = frames[:, 20, 20]
+    start_close = timing.live_frames - timing.close_frames
+    assert np.all(marker[: timing.strike_frame, 0] > 245)
+    assert np.all(marker[timing.strike_frame : start_close, 1] > 245)
+    assert np.all(marker[start_close : timing.live_frames - 1, 2] > 245)
+    assert np.all(np.ptp(marker[timing.live_frames - 1 :], axis=1) < 4)
+    # The background and soundtrack advance during both held overlay states.
+    levels = frames[:, 50, 100, 0]
+    assert levels[timing.strike_frame - 2] > levels[2] + 12
+    assert levels[start_close - 2] > levels[timing.strike_frame + 2] + 12
+    assert float(ffprobe_json(output)["format"]["duration"]) == pytest.approx(
+        timing.duration, abs=2 / fps
+    )
+    raw_audio = subprocess.check_output(
+        [ffmpeg, "-v", "error", "-i", str(output), "-vn", "-f", "s16le", "-"]
+    )
+    audio = np.frombuffer(raw_audio, dtype="<i2").astype(float)
+    assert _tone_level(audio, 0.2, 0.4, 440) > 1200
+    assert _tone_level(audio, 0.75, 0.95, 440) > 1200
+    assert _tone_level(audio, 1.6, 1.8, 440) > 1200
+    assert _tone_level(audio, 1.6, 1.8, 880) < 25
+    assert _tone_level(audio, 2.14, 2.24, 880) > 350
 
 
 @pytest.mark.parametrize("audio", [False, True], ids=["silent", "soundtrack"])

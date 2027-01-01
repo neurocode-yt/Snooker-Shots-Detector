@@ -84,7 +84,10 @@ class ShortsSettings(BaseModel):
     player_id: PlayerId | None = None
     top_text: str = Field(default="", max_length=160)
     bottom_text: str = Field(default="Snooker 2026", max_length=160)
-    presentation: Literal["trajectory", "replay_applause", "replay", "single"] = "trajectory"
+    # Saved "trajectory" batches still use the original freeze-and-draw effect.
+    presentation: Literal[
+        "live_trajectory", "trajectory", "replay_applause", "replay", "single"
+    ] = "live_trajectory"
     preset: Literal["classic", "snooker", "bright"] = "classic"
     background: str = "#000000"
     name_color: str = "#FFD700"
@@ -321,26 +324,37 @@ def _render_short(
 
     arrow_pattern = None
     trajectory = None
-    if settings.presentation == "trajectory":
+    live_arrows = settings.presentation == "live_trajectory"
+    if live_arrows or settings.presentation == "trajectory":
         from snooker_ai.rendering.shorts_trajectory import detect_trajectory
 
-        trajectory = detect_trajectory(result, shot)
+        trajectory = detect_trajectory(result, shot, live=live_arrows)
         if trajectory is not None and not _trajectory_visible(trajectory, foreground):
             trajectory = None
     timing = (
         replay_timing(
-            shot, fps, freeze_time=trajectory.freeze_time if trajectory is not None else None
+            shot,
+            fps,
+            freeze_time=trajectory.freeze_time if trajectory and not live_arrows else None,
+            strike_time=trajectory.strike_time if trajectory and live_arrows else None,
         )
         if settings.presentation != "single"
         else None
     )
-    if trajectory is not None and timing is not None and timing.hold_frames:
-        from snooker_ai.rendering.shorts_arrows import write_arrow_frames
+    if trajectory and timing and (timing.close_frames or timing.hold_frames):
+        from snooker_ai.rendering.shorts_arrows import write_arrow_frames, write_live_arrow_frames
 
         arrow_dir = Path(
             scratch.enter_context(TemporaryDirectory(prefix="shorts-arrows-", dir=output.parent))
         )
-        arrow_pattern = write_arrow_frames(trajectory, arrow_dir, foreground, timing.hold_frames)
+        if live_arrows:
+            arrow_pattern = write_live_arrow_frames(
+                trajectory, arrow_dir, foreground, timing.close_frames
+            )
+        else:
+            arrow_pattern = write_arrow_frames(
+                trajectory, arrow_dir, foreground, timing.hold_frames
+            )
     duration = timing.duration if timing is not None else shot.duration()
 
     if timing is not None:
@@ -373,7 +387,7 @@ def _render_short(
                 f"[{stage}base][{index + 2}:v]overlay=0:0:format=auto,format=yuv420p[{stage}]"
             )
         applause_input = None
-        if settings.presentation in {"trajectory", "replay_applause"}:
+        if settings.presentation in {"live_trajectory", "trajectory", "replay_applause"}:
             applause_input = 4
             inputs.extend(["-stream_loop", "-1", "-i", str(APPLAUSE_PATH)])
         arrow_input = None
@@ -608,7 +622,7 @@ class ShortsManager:
                 signature_settings.pop("presentation")
             selected_key = selection_key(result, shots)
             signature_parts = [1, signature_settings, fingerprint, selected_key]
-            if settings.presentation == "trajectory":
+            if settings.presentation in {"live_trajectory", "trajectory"}:
                 # Reviewing a pot or correcting a strike can change the overlay
                 # without changing any trim. Keep earlier batch snapshots sealed.
                 signature_parts.append(
@@ -617,6 +631,8 @@ class ShortsManager:
                         for shot in shots
                     ]
                 )
+                if settings.presentation == "live_trajectory":
+                    signature_parts.append([shot.evidence.get("pot_confirmation") for shot in shots])
             signature = hashlib.sha256(
                 json.dumps(signature_parts, sort_keys=True).encode()
             ).hexdigest()[:16]

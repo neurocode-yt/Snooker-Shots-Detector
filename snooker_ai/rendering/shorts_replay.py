@@ -1,7 +1,7 @@
 """Timing and streaming filter graph for a live stroke with a slow-motion replay."""
 
 from dataclasses import dataclass
-from math import floor, isfinite
+from math import ceil, floor, isfinite
 from pathlib import Path
 
 from snooker_ai.types import ShotRecord
@@ -10,6 +10,7 @@ REPLAY_SPEED = 0.8
 REPLAY_LEAD_IN = 0.9
 REPLAY_TRANSITION = 0.28
 TRAJECTORY_HOLD = 1.4
+TRAJECTORY_CLOSE = 0.32
 APPLAUSE_VOLUME = 0.30
 
 
@@ -26,6 +27,20 @@ class ReplayTiming:
     transition_duration: float
     fps: float
     freeze_frame: int | None = None
+    strike_frame: int | None = None
+
+    @property
+    def live_frames(self) -> int:
+        # xfade converts the offset to the nearest whole timestamp tick.
+        return floor(self.live_duration * self.fps + 0.5 + 1e-9)
+
+    @property
+    def close_frames(self) -> int:
+        if self.strike_frame is None:
+            return 0
+        return min(
+            max(2, round(TRAJECTORY_CLOSE * self.fps)), self.live_frames - self.strike_frame - 1
+        )
 
     @property
     def hold_frames(self) -> int:
@@ -66,7 +81,11 @@ class ReplayTiming:
 
 
 def replay_timing(
-    shot: ShotRecord, fps: float, *, freeze_time: float | None = None
+    shot: ShotRecord,
+    fps: float,
+    *,
+    freeze_time: float | None = None,
+    strike_time: float | None = None,
 ) -> ReplayTiming:
     """Retain the reviewed live trim and omit lengthy cueing from the replay."""
     start, end, strike = shot.clip_start, shot.clip_end, shot.cue_strike
@@ -80,6 +99,11 @@ def replay_timing(
     freeze_frame = None
     if freeze_time is not None and start <= freeze_time < min(strike, end - 1 / fps):
         freeze_frame = floor((freeze_time - start) * fps + 1e-9)
+    strike_frame = None
+    if freeze_frame is None and strike_time is not None and start < strike_time < end:
+        frame = ceil((strike_time - start) * fps - 1e-9)
+        if 0 < frame < floor((end - start) * fps + 0.5 + 1e-9) - 2:
+            strike_frame = frame
     return ReplayTiming(
         start,
         end - start,
@@ -88,6 +112,7 @@ def replay_timing(
         transition_frames / fps,
         fps,
         freeze_frame,
+        strike_frame,
     )
 
 
@@ -122,7 +147,7 @@ def _source_audio(timing: ReplayTiming) -> list[str]:
     ]
 
 
-def _trajectory_overlay(timing: ReplayTiming, arrow_input: int) -> list[str]:
+def _freeze_overlay(timing: ReplayTiming, arrow_input: int) -> list[str]:
     first = timing.freeze_frame
     assert first is not None
     frames = timing.hold_frames
@@ -135,6 +160,18 @@ def _trajectory_overlay(timing: ReplayTiming, arrow_input: int) -> list[str]:
         f"[{arrow_input}:v:0]setpts='PTS-STARTPTS+round({first}/({fps}*TB))'[trajectory]",
         f"[held_video][trajectory]overlay=eof_action=pass:repeatlast=0:"
         f"enable='gte(n,{first})*lt(n,{first + frames})',format=yuv420p[trajectory_live]",
+    ]
+
+
+def _live_trajectory_overlay(timing: ReplayTiming, arrow_input: int) -> list[str]:
+    start_close = timing.live_frames - timing.close_frames
+    # The PNG sequence holds only the first two states. After those, the
+    # closing frames run consecutively and finish with a transparent frame.
+    position = f"if(eq(N,0),0,if(eq(N,1),{timing.strike_frame},N-2+{start_close}))"
+    return [
+        f"[{arrow_input}:v:0]setpts='round({position}/({timing.fps}*TB))'[live_arrows]",
+        f"[live_joined][live_arrows]overlay=eof_action=pass:enable='lt(n,{timing.live_frames})',"
+        "format=yuv420p[v]",
     ]
 
 
@@ -151,15 +188,22 @@ def _dissolve_filters(
     filters = []
     live_input = "live"
     if arrow_input is not None and timing.freeze_frame is not None:
-        filters.extend(_trajectory_overlay(timing, arrow_input))
+        filters.extend(_freeze_overlay(timing, arrow_input))
         live_input = "trajectory_live"
+    overlays = (
+        _live_trajectory_overlay(timing, arrow_input)
+        if arrow_input is not None and timing.close_frames
+        else []
+    )
+    video_output = "live_joined" if overlays else "v"
     filters += [
         f"[{live_input}]trim=duration={live_duration},setpts=PTS-STARTPTS,fps={fps}:eof_action=pass,"
         f"tpad=stop_mode=clone:stop_duration={_seconds(timing.transition_duration + 0.1)}[live_hold]",
         f"[replay]trim=duration={playback},setpts=(PTS-STARTPTS)/{REPLAY_SPEED},"
         f"fps={fps}:eof_action=pass,tpad=start_mode=clone:start_duration={transition}[replay_hold]",
         f"[live_hold][replay_hold]xfade=transition=fade:duration={transition}:offset={live_duration},"
-        "format=yuv420p[v]",
+        f"format=yuv420p[{video_output}]",
+        *overlays,
     ]
 
     applause_duration = timing.transition_duration + timing.replay_duration
