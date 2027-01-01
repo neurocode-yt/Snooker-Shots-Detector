@@ -16,7 +16,10 @@ Keep the repository in place or rerun the installer after moving it.
 
 * Click a processed project. **Best shots** ranks up to 20 candidates and
   checks the first five by default. On a first scan, you can work in **All shots**
-  while ranking and player identification finish. Existing selections are
+  while ranking and player identification finish. When strict ranking finds
+  fewer than five shots, the desktop app checks up to 48 scoring candidates
+  for tracked pots. Score changes without proof of a pot are labeled for review.
+  The list may contain fewer than 20 choices. Existing selections are
   preserved when results arrive. Changing the player selects that player's
   highest ranked visible shots.
 * Drop one video into the window or use **Import clip**. Set the playhead at
@@ -25,7 +28,10 @@ Keep the repository in place or rerun the installer after moving it.
   the duration for shorter footage. One imported clip makes one Short.
 * The source preview shows framing and titles. Set zoom, vertical position,
   color, headline, footer, enhancement and replay style. Check the finished
-  MP4 for tracking, final sharpening, replay and audio.
+  result with **Preview Short with effects** for tracking, final sharpening,
+  replay and audio. This creates a temporary MP4. Exporting without further
+  edits reuses it. Source playback uses a small local preview for match
+  shots up to 176 seconds and keeps the timing controls in match seconds.
 * **Export this shot only** renders the active match shot. The green export
   button renders every checked shot. Open a finished MP4 from the results
   or click **Open folder**. Output stays in `~/Videos/Snooker Shorts` in a

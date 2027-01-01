@@ -40,17 +40,21 @@ def main():
             default_config(), Path(tmp), Path.home() / "Videos" / "Snooker Shorts"
         )
         root.mount(prefix, studio)
-        last = time.monotonic()
+        closing = None
 
         @root.middleware("http")
         async def local(request: Request, call_next):
-            nonlocal last
+            nonlocal closing
             if (
                 request.headers.get("host") != host
                 or request.headers.get("origin", "http://" + host) != "http://" + host
             ):
                 return Response(status_code=403)
-            last = time.monotonic()
+            if request.url.path == prefix + "/close" and request.method == "POST":
+                closing = time.monotonic()
+                return Response(status_code=204)
+            if request.url.path == prefix + "/":
+                closing = None
             response = await call_next(request)
             response.headers["Referrer-Policy"] = "no-referrer"
             response.headers["X-Frame-Options"] = "DENY"
@@ -61,11 +65,18 @@ def main():
         def monitor():
             while not server.started:
                 time.sleep(0.1)
-            subprocess.Popen(
-                [str(edge), "--app=http://" + host + prefix + "/", "--window-size=1440,940"]
-            )
-            while time.monotonic() - last < 180 or any(
-                b["status"] == "rendering" for b in studio.state.exports.values()
+            url = "http://" + host + prefix + "/"
+            if len(sys.argv) == 3 and sys.argv[1] == "--project":
+                from urllib.parse import urlencode
+
+                url += "?" + urlencode({"project": sys.argv[2]})
+            subprocess.Popen([str(edge), "--app=" + url, "--window-size=1440,940"])
+            # Background windows can have their timers suspended for minutes.
+            # Only shut down after an explicit page close, never for inactivity.
+            while (
+                closing is None
+                or time.monotonic() - closing < 10
+                or any(b["status"] == "rendering" for b in studio.state.exports.values())
             ):
                 time.sleep(5)
             server.should_exit = True

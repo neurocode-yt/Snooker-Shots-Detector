@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from apps.studio.server import create_studio
+from apps.studio.candidates import combine, review_candidates
 from snooker_ai.jobs.store import JobStore
 from snooker_ai.types import AnalysisResult, ShotRecord, VideoMetadata
 from snooker_ai.utils.ffmpeg import ffprobe_json, find_ffmpeg, run_command
@@ -80,14 +81,24 @@ def test_project_shorts_do_not_modify_the_saved_selection(studio, tmp_path, monk
     assert client.post("/export/" + key, json=[chosen, chosen]).status_code == 400
     assert client.post("/export/" + key, json=[chosen | {"shot_id": 3}]).status_code == 400
 
+    renders = []
+
     def render(result, shot, settings, path, config, *, enhance):
         assert shot.shot_id == 2 and shot.clip_start == 10.5 and enhance
+        renders.append(settings.player_names)
         path.write_bytes(b"ready")
 
     monkeypatch.setattr("apps.studio.server.render_short", render)
+    draft = client.post("/export/" + key + "?draft=true", json=[chosen]).json()
+    assert wait(client, draft)["files"] == ["Shot 002.mp4"]
+    assert not (tmp_path / "exports").exists()
     token = client.post("/export/" + key, json=[chosen]).json()
     assert wait(client, token)["files"] == ["Shot 002.mp4"]
     assert client.get("/exports/" + token + "/0").content == b"ready"
+    assert renders == ["Alex"]
+    changed = client.post("/export/" + key, json=[chosen | {"title": "Changed"}]).json()
+    wait(client, changed)
+    assert renders == ["Alex", "Changed"]
     assert store.load_selection_analysis(job).model_dump() == before
 
 
@@ -110,6 +121,9 @@ def test_import_preview_trim_and_render_vertical_clip(studio, tmp_path):
     )
     opened = client.post("/import", files={"file": (path.name, path.read_bytes())}).json()
     key = opened["key"]
+    preview = client.get(f"/preview/{key}/1?start=0.2&end=1.6", headers={"Range": "bytes=0-31"})
+    assert preview.status_code == 206 and b"ftyp" in preview.content
+    assert client.get(f"/preview/{key}/1?start=-1&end=2").status_code == 400
     part = client.get("/video/" + key, headers={"Range": "bytes=0-31"})
     assert part.status_code == 206 and b"ftyp" in part.content
     assert not store.list_jobs()
@@ -123,3 +137,37 @@ def test_import_preview_trim_and_render_vertical_clip(studio, tmp_path):
     assert any(s["codec_type"] == "audio" for s in raw["streams"])
     assert float(video["duration"]) == pytest.approx(1.4 + 0.28 + 1.4 / 0.8, abs=0.1)
     assert client.post("/import", files={"file": ("junk.mp4", b"broken")}).status_code == 400
+
+
+def test_sparse_match_supplements_strict_selection_with_distinct_review_candidates():
+    shots = [
+        ShotRecord(
+            shot_id=i,
+            clip_start=i * 10,
+            cue_strike=i * 10 + 2,
+            clip_end=i * 10 + 8,
+            evidence={
+                "score_matched_existing_contact": 1.0,
+                "score_delta": 1,
+                "score_update_time": i * 10 + 6,
+            },
+        )
+        for i in range(30)
+    ]
+    shots[0].possible_replay = True
+    shots[1].included = False
+    shots[2].evidence["score_update_time"] = 100
+    shots[3].evidence["source_review"] = {"status": "no_pot"}
+    result = AnalysisResult(
+        job_id="match",
+        source_path="video",
+        metadata=VideoMetadata(path="video", duration=310),
+        shots=shots,
+    )
+    reviews = review_candidates(result)
+    assert len(reviews) == 26
+    assert all("review" in row["reasons"][0] for row in reviews)
+    strict = [{"shot_id": 22, "cue_strike": 222, "category": "safety"}]
+    combined = combine(strict, reviews)
+    assert combined[0] == strict[0]
+    assert len({s["shot_id"] for s in combined}) == 20

@@ -12,6 +12,7 @@ from fastapi import FastAPI, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from apps.studio.candidates import combine, review_candidates, path_candidates
 
 from snooker_ai.best_shots.player_catalog import match_player_catalog
 from snooker_ai.best_shots.service import best_shots_for_job, BestShotsBusy
@@ -52,6 +53,7 @@ def create_studio(config, scratch: Path, destination: Path):
     store = JobStore(config)
     sources = {}
     previews = {}
+    rendered_previews = {}
     exports = {}
     pool = ThreadPoolExecutor(max_workers=1)
     app.state.exports = exports
@@ -89,6 +91,7 @@ def create_studio(config, scratch: Path, destination: Path):
         sources[key] = result, {s.shot_id: s for s in shots}
         return dict(
             key=key,
+            candidates=combine([], review_candidates(result)),
             duration=result.metadata.duration or result.original_duration,
             players=[],
             shots=[
@@ -127,7 +130,14 @@ def create_studio(config, scratch: Path, destination: Path):
             ranked = best_shots_for_job(store, result.job_id, 20, resolve_players=False)["shots"]
         except BestShotsBusy as exc:
             raise HTTPException(409, str(exc)) from exc
-        return [s for s in ranked if s["shot_id"] in shots]
+        strict = [s for s in ranked if s["shot_id"] in shots]
+        reviews = review_candidates(result)
+        paths = (
+            path_candidates(store, result, reviews, scan=True)
+            if reviews and len(strict) < 5
+            else []
+        )
+        return combine(strict, [*paths, *reviews])
 
     @app.get("/players/{key}")
     def players(key: str):
@@ -205,6 +215,58 @@ def create_studio(config, scratch: Path, destination: Path):
     def video(key: str):
         return FileResponse(previews.get(key, source(key)[0].source_path))
 
+    @app.get("/preview/{key}/{shot_id}")
+    def preview(key: str, shot_id: int, start: float, end: float):
+        result, shots = source(key)
+        duration = result.metadata.duration or result.original_duration
+        if shot_id not in shots or not 0 <= start < end <= duration + 0.05 or end - start > 180:
+            raise ValueError("Check the shot trim. Preview up to 180 seconds at once.")
+        path = scratch / f"{key}-{shot_id}-{start:.6f}-{end:.6f}.mp4"
+        if not path.exists():
+            partial = scratch / (uuid.uuid4().hex + ".mp4")
+            try:
+                run_command(
+                    [
+                        find_ffmpeg(),
+                        "-v",
+                        "error",
+                        "-ss",
+                        str(start),
+                        "-t",
+                        str(end - start),
+                        "-i",
+                        result.source_path,
+                        "-map",
+                        "0:v:0",
+                        "-map",
+                        "0:a:0?",
+                        "-vf",
+                        "scale=960:540:force_original_aspect_ratio=decrease:force_divisible_by=2",
+                        "-c:v",
+                        "libx264",
+                        "-threads",
+                        "3",
+                        "-preset",
+                        "ultrafast",
+                        "-crf",
+                        "19",
+                        "-pix_fmt",
+                        "yuv420p",
+                        "-c:a",
+                        "aac",
+                        "-movflags",
+                        "+faststart",
+                        str(partial),
+                    ]
+                )
+                if not path.exists():
+                    partial.replace(path)
+            except RuntimeError as exc:
+                raise ValueError("Could not decode this part of the source video.") from exc
+            finally:
+                partial.unlink(missing_ok=True)
+        return FileResponse(path)
+
     @app.post("/titles")
     def titles(edit: Edit):
         buf = io.BytesIO()
@@ -212,7 +274,7 @@ def create_studio(config, scratch: Path, destination: Path):
         return Response(buf.getvalue(), media_type="image/png")
 
     @app.post("/export/{key}")
-    def export(key: str, edits: list[Edit]):
+    def export(key: str, edits: list[Edit], draft: bool = False):
         result, shots = source(key)
         duration = result.metadata.duration or result.original_duration
         if not edits or len({e.shot_id for e in edits}) != len(edits):
@@ -226,9 +288,9 @@ def create_studio(config, scratch: Path, destination: Path):
             shot = shots[e.shot_id].model_copy(
                 update=dict(clip_start=e.start, clip_end=e.end, cue_strike=e.strike)
             )
-            plan.append((shot, e.settings(), e.enhance))
+            plan.append((shot, e.settings(), e.enhance, (key, e.model_dump_json())))
         token = uuid.uuid4().hex
-        folder = destination / token[:10]
+        folder = (scratch if draft else destination) / token[:10]
         folder.mkdir(parents=True)
         state = exports[token] = dict(
             status="rendering", folder=str(folder), total=len(plan), files=[]
@@ -236,9 +298,16 @@ def create_studio(config, scratch: Path, destination: Path):
 
         def work():
             try:
-                for shot, settings, enhance in plan:
+                for shot, settings, enhance, identity in plan:
+                    state["shot_id"] = shot.shot_id
                     path = folder / f"Shot {shot.shot_id:03d}.mp4"
-                    render_short(result, shot, settings, path, config, enhance=enhance)
+                    cached = rendered_previews.get(identity)
+                    if cached and cached.is_file():
+                        shutil.copyfile(cached, path)
+                    else:
+                        render_short(result, shot, settings, path, config, enhance=enhance)
+                    if draft:
+                        rendered_previews[identity] = path
                     state["files"].append(path.name)
                 state["status"] = "done"
             except Exception as exc:
