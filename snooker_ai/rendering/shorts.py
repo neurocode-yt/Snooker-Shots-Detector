@@ -295,10 +295,16 @@ def _trajectory_visible(trajectory: Trajectory, foreground: tuple[int, int, int,
 
 
 def render_short(
-    result: AnalysisResult, shot: ShotRecord, settings: ShortsSettings, output: Path, config: Config
+    result: AnalysisResult,
+    shot: ShotRecord,
+    settings: ShortsSettings,
+    output: Path,
+    config: Config,
+    *,
+    enhance: bool = False,
 ) -> float:
     with ExitStack() as scratch:
-        return _render_short(result, shot, settings, output, config, scratch)
+        return _render_short(result, shot, settings, output, config, scratch, enhance)
 
 
 def _render_short(
@@ -308,6 +314,7 @@ def _render_short(
     output: Path,
     config: Config,
     scratch: ExitStack,
+    enhance: bool = False,
 ) -> float:
     ffmpeg = find_ffmpeg()
     fps = output_fps(result)
@@ -412,6 +419,8 @@ def _render_short(
         )
         audio = ["-map", "0:a:0?"]
 
+    if enhance:
+        graph += ";[v]eq=contrast=1.06:saturation=1.12,unsharp=5:5:0.45[enhanced]"
     base = [
         ffmpeg,
         "-hide_banner",
@@ -424,7 +433,7 @@ def _render_short(
         "-filter_complex",
         graph,
         "-map",
-        "[v]",
+        "[enhanced]" if enhance else "[v]",
         *audio,
     ]
     if timing is None:

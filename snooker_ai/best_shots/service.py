@@ -52,7 +52,12 @@ def _cached(path: Path, signature: str) -> dict | None:
 
 
 def best_shots_for_job(
-    store: JobStore, job_id: str, limit: int, player_id: PlayerId | None = None
+    store: JobStore,
+    job_id: str,
+    limit: int,
+    player_id: PlayerId | None = None,
+    *,
+    resolve_players: bool = True,
 ) -> dict:
     """Return current suggestions without changing the saved shot selection."""
     path = store.job_dir(job_id) / "best_shots.json"
@@ -75,6 +80,9 @@ def best_shots_for_job(
                 )
         finally:
             lease.release()
+    if not resolve_players and player_id is None:
+        # Desktop loads player evidence independently so cached picks open immediately.
+        return {**ranked, "players": [], "shots": ranked["shots"][:limit]}
     players = match_player_catalog(store, result)
     shots = []
     for shot in ranked["shots"]:
