@@ -1,11 +1,12 @@
 """Verify frame timing and geometry of the transparent Shorts arrow overlay."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageChops
 
-from snooker_ai.rendering.shorts_arrows import write_arrow_frames
+from snooker_ai.rendering.shorts_arrows import write_arrow_frames, write_live_arrow_frames
 from snooker_ai.rendering.shorts_trajectory import Trajectory
 from snooker_ai.utils.work_control import WorkControl, WorkPaused, current_control
 
@@ -95,3 +96,85 @@ def test_short_routes_keep_ball_origins_clear_and_notice_pauses(tmp_path):
     finally:
         current_control.reset(token)
     assert not list((tmp_path / "paused").glob("*.png"))
+
+
+@pytest.fixture
+def live_trajectory():
+    return Trajectory(
+        freeze_time=1.2,
+        cue=((0.10, 0.4), (0.50, 0.4), (0.62, 0.1), (0.78, 0.2)),
+        contact_index=1,
+        object_ball=((0.53, 0.4), (0.80, 0.4), (0.90, 0.7)),
+        ball_radius=0.012,
+        object_color="red",
+    )
+
+
+def test_live_arrows_open_complete_and_close_without_rebrightening(tmp_path, live_trajectory):
+    pattern = write_live_arrow_frames(live_trajectory, tmp_path, (1000, 600, 40, 300), 10)
+    assert len(list(tmp_path.glob("arrow-*.png"))) == 12
+    full = _read(pattern, 0)
+    ghost = _read(pattern, 1)
+    assert full.mode == "RGBA" and full.size == (1080, 1920)
+    # The first frame contains the incoming line, the cue ball after contact
+    # and the object-ball line in its tracked color.
+    _assert_color(full, (260, 540), (244, 252, 255, 255))
+    _assert_color(full, (600, 450), (244, 252, 255, 255))
+    _assert_color(full, (700, 540), (255, 80, 90, 255))
+    assert full.getpixel((140, 540))[3] == 0
+    assert full.getpixel((570, 540))[3] == 0
+    ghost_alpha = ghost.getchannel("A")
+    assert ghost_alpha.getextrema() == (0, 51)
+    assert (
+        ImageChops.difference(
+            ghost_alpha, full.getchannel("A").point([round(value * 0.2) for value in range(256)])
+        ).getbbox()
+        is None
+    )
+
+    previous = ghost_alpha
+    for index in range(2, 12):
+        current = _read(pattern, index).getchannel("A")
+        assert ImageChops.subtract(current, previous).getbbox() is None
+        previous = current
+    middle = _read(pattern, 6).getchannel("A")
+    assert middle.getpixel((260, 540)) == 0
+    assert middle.getbbox() is not None
+    assert previous.getbbox() is None
+
+
+@pytest.mark.parametrize(
+    ("color", "stroke", "outline"),
+    [
+        ("black", (24, 25, 31, 255), (242, 247, 246)),
+        ("brown", (169, 91, 49, 255), (255, 226, 189)),
+        ("green", (119, 242, 131, 255), (13, 24, 30)),
+        ("blue", (76, 154, 255, 255), (13, 24, 30)),
+        ("pink", (255, 137, 200, 255), (13, 24, 30)),
+        ("yellow", (255, 215, 83, 255), (13, 24, 30)),
+    ],
+)
+def test_live_arrows_use_readable_ball_colors(tmp_path, live_trajectory, color, stroke, outline):
+    pattern = write_live_arrow_frames(
+        replace(live_trajectory, object_color=color), tmp_path, (1000, 600, 40, 300), 1
+    )
+    full = _read(pattern, 0)
+    _assert_color(full, (700, 540), stroke)
+    edge = full.crop((699, 534, 702, 546))
+    assert any(
+        abs(red - outline[0]) + abs(green - outline[1]) + abs(blue - outline[2]) < 35
+        for red, green, blue, alpha in edge.getdata()
+        if alpha > 175
+    )
+
+
+def test_live_arrow_writer_checks_pause(tmp_path, live_trajectory):
+    control = WorkControl(tmp_path)
+    control.request()
+    token = current_control.set(control)
+    try:
+        with pytest.raises(WorkPaused):
+            write_live_arrow_frames(live_trajectory, tmp_path, (1000, 600, 40, 300), 3)
+    finally:
+        current_control.reset(token)
+    assert not list(tmp_path.glob("*.png"))
