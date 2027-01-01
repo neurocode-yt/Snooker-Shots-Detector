@@ -540,6 +540,19 @@ def _measure(
                 continue
             target = _object_track(samples, ball, layout, contact, diameter)
             endpoint = _pot_endpoint(table, samples, target, ball.color, scored)
+            # A fast pot can travel several ball widths in the first contact
+            # frame. Include that observation if contact fell between frames.
+            previous, approach = cue[impact - 1]
+            if (
+                endpoint is None
+                and setup_frames is not None
+                and scored
+                and 0 < contact - previous <= 0.07
+                and dist(approach, ball.point) < 2 * diameter
+            ):
+                earlier = _object_track(samples, ball, layout, previous, diameter)
+                if len(earlier) > 1 and earlier[1][0] <= contact:
+                    endpoint = _pot_endpoint(table, samples, earlier, ball.color, scored)
             route = [ball.point, endpoint] if endpoint is not None else None
             if route is None and setup_frames is not None and not scored:
                 route = _safety_route(table, target, layout, ball)

@@ -36,13 +36,16 @@ def _stroke(path: Path, case: str) -> AnalysisResult:
             cue += np.clip((i - 15) / 10, 0, 1) * np.array([176, 0])
             cue += np.clip((i - 25) / 18, 0, 1) * np.array([151, -139])
             cue += np.clip((i - 43) / 20, 0, 1) * np.array([97, 109])
+            if case == "fast" and i == 24:
+                cue[0] = 383
             if case != "occlusion" or not 32 <= i <= 43:
                 cv2.circle(frame, tuple(cue.astype(int)), 5, (245, 245, 245), -1, cv2.LINE_AA)
 
             # A second red sits close to the route and should never be followed.
             cv2.circle(frame, (510, 302), 5, (0, 0, 205), -1, cv2.LINE_AA)
             target = np.array([400.0, 225.0])
-            target += np.clip((i - 25) / 25, 0, 1) * np.array([305, 150])
+            travel = (i - 24) / 10.5 if case == "fast" else (i - 25) / 25
+            target += np.clip(travel, 0, 1) * np.array([305, 150])
             if case == "rattle":
                 target -= np.clip((i - 50) / 20, 0, 1) * np.array([120, 10])
             if case == "lost":
@@ -50,7 +53,7 @@ def _stroke(path: Path, case: str) -> AnalysisResult:
             elif case == "rattle":
                 visible = i < 50 or i >= 55
             else:
-                visible = i < 51
+                visible = travel <= 1
             if visible:
                 cv2.circle(frame, tuple(target.astype(int)), 5, target_color, -1, cv2.LINE_AA)
             if (case == "cut" and i > 41) or (case == "early_cut" and 1 < index < 5):
@@ -68,6 +71,17 @@ def _stroke(path: Path, case: str) -> AnalysisResult:
         shots=[
             ShotRecord(shot_id=1, clip_start=0, cue_strike=0.75 + hold / 25, clip_end=3 + hold / 25)
         ],
+    )
+
+
+def test_fast_scored_pot_already_moving_in_contact_frame(tmp_path):
+    result = _stroke(tmp_path / "fast.avi", "fast")
+    shot = result.shots[0]
+    shot.pot_status = PotStatus.POT
+    trace = detect_trajectory(result, shot, live=True)
+    assert trace is not None
+    np.testing.assert_allclose(
+        np.array(trace.object_ball) * (800, 450), [[400, 225], [710, 378]], atol=4
     )
 
 
